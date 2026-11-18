@@ -906,10 +906,11 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
       kind = 'rank';
       const rp: unknown[] = [];
       const rs = hasRange ? this.rangeSql(ctx.filters, 'd2', rp) : '';
-      const cur = ctx.after ? `AND (f.rank > ? OR (f.rank = ? AND f.rowid > ?))` : '';
+      const cur = ctx.after ? `AND (f.rank > ? OR (f.rank = ? AND f.rowid > CAST(? AS INTEGER)))` : '';
       const curP = ctx.after ? [ctx.after.s ?? 0, ctx.after.s ?? 0, ctx.after.r] : [];
       const from = hasRange ? `${l.fts} f CROSS JOIN ${l.docs} d2 ON d2.rid = f.rowid` : `${l.fts} f`;
-      const rw = this.opts.rankWindow > 0 ? `AND f.rowid > (SELECT max(rid) FROM ${l.docs}) - ?` : '';
+      // FTS5 only uses INTEGER rowid constraints (JS numbers bind as REAL): cast, or the window isn't pushed down.
+      const rw = this.opts.rankWindow > 0 ? `AND f.rowid > CAST((SELECT max(rid) FROM ${l.docs}) - ? AS INTEGER)` : '';
       hitsSql =
         `SELECT h.rid AS rid, h.rank AS rank, ${bodyCols} FROM (SELECT f.rowid AS rid, f.rank AS rank FROM ${from} ` +
         `WHERE ${l.fts} MATCH ? AND f.rank MATCH ? ${rw} ${rs ? `AND ${rs}` : ''} ${cur} ORDER BY f.rank LIMIT ? OFFSET ?) h ` +
@@ -924,7 +925,7 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
         const from = hasRange ? `${l.fts} f CROSS JOIN ${l.docs} d2 ON d2.rid = f.rowid` : `${l.fts} f`;
         hitsSql =
           `SELECT h.rid AS rid, ${bodyCols} FROM (SELECT f.rowid AS rid FROM ${from} WHERE ${l.fts} MATCH ? ${rs ? `AND ${rs}` : ''} ` +
-          `AND f.rowid > ? ORDER BY f.rowid LIMIT ? OFFSET ?) h JOIN ${l.docs} d ON d.rid = h.rid ORDER BY h.rid`;
+          `AND f.rowid > CAST(? AS INTEGER) ORDER BY f.rowid LIMIT ? OFFSET ?) h JOIN ${l.docs} d ON d.rid = h.rid ORDER BY h.rid`;
         hp.push(m, ...rp, cur, take, skip);
       } else {
         const rp: unknown[] = [];
