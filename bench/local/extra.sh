@@ -36,7 +36,7 @@ for s in "${STEPS[@]}"; do
   [ "$s" = "$START_AT" ] && run=1
   [ $run = 1 ] || continue
   case $s in
-    rw) warm "$L1"; start_worker; q 1 l1-5m-rw1m --rankWindow 1000000; stop_worker; warm "$L4"; start_worker; q 4 l4-5m-rw250k --rankWindow 250000; stop_worker ;;
+    rw) warm "$L1"; start_worker; q 1 l1-5m-rw1m --rankWindow 1000000; stop_worker ;;
     single) L2=$(f 2:0 2:1); warm "$(f 2:0)"; start_worker; q 2s l2s-5m; stop_worker; warm "$(f 4:0)"; start_worker; q 4s l4s-5m; q 4s l4s-5m-rw250k --rankWindow 250000; stop_worker ;;
     b100k) rm -f "$L1" "$L1-wal" "$L1-shm"; npx tsx bench/local/build.ts --files "$L1" --start 0 --count 100000 --maintain > "$OUT/build-l1-100k.json"; echo "built l1-100k" ;;
     m100k) warm "$L1"; start_worker; q 1 l1-100k; stop_worker ;;

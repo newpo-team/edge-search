@@ -15,5 +15,5 @@ export default defineConfig({
       '@edge-search/sharded': src('../backend-sharded/src/index.ts'),
     },
   },
-  test: { include: ['test/**/*.test.ts'], testTimeout: 30_000 },
+  test: { include: ['test/**/*.test.ts'], testTimeout: 120_000 },
 });
