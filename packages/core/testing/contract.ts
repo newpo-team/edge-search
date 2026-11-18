@@ -78,6 +78,18 @@ export function runContract(name: string, make: Factory, caps: Capabilities = {}
       expect(await ids(b, { q: 'avatar podcast' })).toEqual(['descript']);
       const partial = await ids(b, { q: 'podcast zebra' });
       expect(partial).toEqual(['descript']);
+      // Cursor paging stays in partial-match mode.
+      const all = await ids(b, { q: 'avatar zebra', limit: 100 });
+      expect(all.length).toBeGreaterThan(2);
+      const seen: string[] = [];
+      let cursor: string | undefined;
+      for (let i = 0; i < 10; i++) {
+        const r: Awaited<ReturnType<typeof b.search>> = await b.search({ q: 'avatar zebra', limit: 2, cursor });
+        seen.push(...r.hits.map((h) => h.id));
+        if (!r.cursor) break;
+        cursor = r.cursor;
+      }
+      expect(seen.sort()).toEqual([...all].sort());
     });
 
     it('matches phrases in order and excludes words', async () => {
