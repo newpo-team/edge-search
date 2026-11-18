@@ -37,9 +37,9 @@ const configs: Array<[string, string, number, string[]]> = [
 const out: string[] = [];
 out.push('### Scale × shards (local workerd D1; all 66 queries)\n');
 out.push(
-  '| Docs | Shards | Build (node) | Rows written (ingest) | Ingest cost¹ | Storage / shard | p50 | p95 | p99 | Rows read / query (avg) | $ / 1M queries² |',
+  '| Docs | Shards | Build (node) | Rows written (ingest) | Ingest cost¹ | Storage / shard | p50 / p95 / p99, local (shards sequential) | p50 / p95 / p99, one shard of the split (≈ parallel)³ | Rows read / query (avg) | $ / 1M queries² |',
 );
-out.push('|---|---|---|---|---|---|---|---|---|---|---|');
+out.push('|---|---|---|---|---|---|---|---|---|---|');
 for (const [label, shards, docs, builds] of configs) {
   const tag = builds.at(-1)!.replace(/^l1-(100k|1m)$/, (m) => m);
   const run = read<Run>(`${dir}local/${shards === '1' ? `l1-${label.toLowerCase()}` : tag}.json`);
@@ -49,8 +49,10 @@ for (const [label, shards, docs, builds] of configs) {
   const rowsWritten = docs * 5; // measured 5.0 rows per document on D1 (local and remote)
   const sizes = run.stats.shards.map((s) => s.bytes);
   const all = run.queries.byKind.all!;
+  const single = shards === '1' ? run : read<Run>(`${dir}local/l${shards}s-5m.json`);
+  const s1 = single?.queries.byKind.all;
   out.push(
-    `| ${label} | ${shards} | ${seconds ? `${Math.round(seconds / 60) || '<1'} min (${Math.round(docs / seconds)}/s)` : '—'} | ${(rowsWritten / 1e6).toFixed(1)}M | ${usd(rowsWritten * PRICE.rowWritten)} | ${sizes.map(gb).join(' / ')} GB | ${all.server.p50} ms | ${all.server.p95} ms | ${all.server.p99} ms | ${all.rowsRead.avg.toLocaleString('en-US')} | ${usd(perMillion(all.rowsRead.avg))} |`,
+    `| ${label} | ${shards} | ${seconds ? `${Math.round(seconds / 60) || '<1'} min (${Math.round(docs / seconds)}/s)` : '—'} | ${(rowsWritten / 1e6).toFixed(1)}M | ${usd(rowsWritten * PRICE.rowWritten)} | ${sizes.map(gb).join(' / ')} GB | ${all.server.p50} / ${all.server.p95} / ${all.server.p99} ms | ${s1 ? `${s1.server.p50} / ${s1.server.p95} / ${s1.server.p99} ms` : '—'} | ${all.rowsRead.avg.toLocaleString('en-US')} | ${usd(perMillion(all.rowsRead.avg))} |`,
   );
 }
 out.push(
@@ -65,9 +67,12 @@ const runs: Array<[string, string]> = [
   ['local, 1M', 'local/l1-1m'],
   ['local, 5M, 1 shard', 'local/l1-5m'],
   ['local, 5M, 1 shard, rankWindow 1M', 'local/l1-5m-rw1m'],
-  ['local, 5M, 2 shards', 'local/l2-5m'],
-  ['local, 5M, 4 shards', 'local/l4-5m'],
-  ['local, 5M, 4 shards, rankWindow 250k', 'local/l4-5m-rw250k'],
+  ['local, 5M, 2 shards (sequential)', 'local/l2-5m'],
+  ['local, 5M, one of 2 shards', 'local/l2s-5m'],
+  ['local, 5M, 4 shards (sequential)', 'local/l4-5m'],
+  ['local, 5M, one of 4 shards', 'local/l4s-5m'],
+  ['local, 5M, 4 shards, rankWindow 250k (sequential)', 'local/l4-5m-rw250k'],
+  ['local, 5M, one of 4 shards, rankWindow 250k', 'local/l4s-5m-rw250k'],
 ];
 out.push(`| Run | ${classes.map((c) => `${c} p50 / p95 ms · rows`).join(' | ')} |`);
 out.push(`|---|${classes.map(() => '---').join('|')}|`);

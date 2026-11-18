@@ -20,6 +20,10 @@ const LAYOUTS: Record<string, string[]> = {
   '1': ['L1_0'],
   '2': ['L2_0', 'L2_1'],
   '4': ['L4_0', 'L4_1', 'L4_2', 'L4_3'],
+  // One shard of a split, queried alone: on Cloudflare shards run in parallel, so a sharded query takes about as long
+  // as its slowest shard (local wrangler dev runs every D1 database on one thread, hiding that parallelism).
+  '2s': ['L2_0'],
+  '4s': ['L4_0'],
 };
 
 let rankWindow = 0;
