@@ -3,13 +3,8 @@
   "compilerOptions": {
     "outDir": "dist",
     "rootDir": ".",
-    "types": [
-      "node"
-    ],
+    "types": ["node"],
     "paths": {}
   },
-  "include": [
-    "src",
-    "testing"
-  ]
+  "include": ["src", "testing"]
 }

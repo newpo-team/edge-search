@@ -11,6 +11,6 @@
     { "binding": "L4_0", "database_name": "es-bench-l4-0", "database_id": "10000000-0000-0000-0000-000000000040" },
     { "binding": "L4_1", "database_name": "es-bench-l4-1", "database_id": "10000000-0000-0000-0000-000000000041" },
     { "binding": "L4_2", "database_name": "es-bench-l4-2", "database_id": "10000000-0000-0000-0000-000000000042" },
-    { "binding": "L4_3", "database_name": "es-bench-l4-3", "database_id": "10000000-0000-0000-0000-000000000043" }
-  ]
+    { "binding": "L4_3", "database_name": "es-bench-l4-3", "database_id": "10000000-0000-0000-0000-000000000043" },
+  ],
 }

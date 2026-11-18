@@ -31,7 +31,14 @@ function shards(env: Env, layout: string): SqliteIndex[] {
   return names.map((b) => {
     const db = env[b] as D1Like | undefined;
     if (!db) throw new Error(`binding ${b} missing`);
-    return new SqliteIndex({ driver: d1Driver(db), name: 'jobs', schema: jobSchema, window: 1000, rankWindow, ...overrides });
+    return new SqliteIndex({
+      driver: d1Driver(db),
+      name: 'jobs',
+      schema: jobSchema,
+      window: 1000,
+      rankWindow,
+      ...overrides,
+    });
   });
 }
 

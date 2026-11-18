@@ -22,5 +22,16 @@ for (const n of [10_000, 25_000, 50_000]) {
   }
   lat.sort((a, b) => a - b);
   const p = (q: number) => lat[Math.floor(q * lat.length)]!.toFixed(1);
-  console.log(JSON.stringify({ docs: n, buildMs: Math.round(build), snapshotMB: +(gz.byteLength / 1e6).toFixed(1), loadMs: Math.round(load), heapMB: Math.round(process.memoryUsage().heapUsed / 1e6), queryP50: p(0.5), queryP95: p(0.95), queryMax: lat.at(-1)!.toFixed(1) }));
+  console.log(
+    JSON.stringify({
+      docs: n,
+      buildMs: Math.round(build),
+      snapshotMB: +(gz.byteLength / 1e6).toFixed(1),
+      loadMs: Math.round(load),
+      heapMB: Math.round(process.memoryUsage().heapUsed / 1e6),
+      queryP50: p(0.5),
+      queryP95: p(0.95),
+      queryMax: lat.at(-1)!.toFixed(1),
+    }),
+  );
 }

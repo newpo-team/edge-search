@@ -15,7 +15,9 @@ const arg = (k: string, d?: string) => {
 const has = (k: string) => process.argv.includes(`--${k}`);
 const base = arg('base', 'http://127.0.0.1:8787')!;
 const layout = arg('layout', '1')!;
-const extra = (arg('rankWindow') ? `&rankWindow=${arg('rankWindow')}` : '') + (arg('opts') ? `&opts=${encodeURIComponent(arg('opts')!)}` : '');
+const extra =
+  (arg('rankWindow') ? `&rankWindow=${arg('rankWindow')}` : '') +
+  (arg('opts') ? `&opts=${encodeURIComponent(arg('opts')!)}` : '');
 const key = arg('key', process.env.BENCH_KEY);
 const headers: Record<string, string> = {
   'content-type': 'application/json',
