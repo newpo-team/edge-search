@@ -111,8 +111,8 @@ export interface SearchRequest {
    * unless the query ends with a space (search-as-you-type). Empty = every document passing the filters.
    */
   q?: string;
-  /** field → condition. Conditions on different fields are ANDed. */
-  filters?: Record<string, FilterCondition>;
+  /** field → condition. Conditions on different fields are ANDed; `undefined` / `null` conditions are ignored. */
+  filters?: Record<string, FilterCondition | null | undefined>;
   /** Facet fields to count over the matched set (not just the page). */
   facets?: readonly string[];
   /** Max values returned per facet (default 30). */

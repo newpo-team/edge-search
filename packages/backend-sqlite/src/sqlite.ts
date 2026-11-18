@@ -75,7 +75,10 @@ export interface SqliteIndexOptions<D extends Doc = Doc> {
   /** Index name; prefixes every table (`[A-Za-z][A-Za-z0-9_]*`, ≤ 41 chars). */
   name: string;
   schema: SearchSchema<D>;
-  /** FTS5 prefix indexes (term lengths) for fast prefix queries. Default `[2, 3]`; `false` = none (smaller index). */
+  /**
+   * FTS5 prefix indexes (term lengths) for fast prefix queries. Default `[3]` (≈ +90% FTS index size; `[2, 3]` ≈ +170%);
+   * `false` = none (prefix queries then scan the term range — slower for very short prefixes). See docs/scaling.md.
+   */
   prefixIndex?: readonly number[] | false;
   /**
    * Create a B-tree index on sortable fields (true = all, or a list). Each index costs one extra row written per
@@ -131,6 +134,8 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
   private readonly driver: SqlDriver;
   private readonly opts: Required<Omit<SqliteIndexOptions<D>, 'driver' | 'name' | 'schema'>>;
   private readyP: Promise<void> | null = null;
+  /** Precomputed facet counts exist (learned from a previous response's meta). */
+  private statsKnown = false;
   private keywordFields: string[];
 
   constructor(o: SqliteIndexOptions<D>) {
@@ -139,7 +144,7 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
     this.schema = o.schema;
     this.resolved = resolveSchema(o.schema);
     this.opts = {
-      prefixIndex: o.prefixIndex ?? [2, 3],
+      prefixIndex: o.prefixIndex ?? [3],
       indexSortable: o.indexSortable ?? true,
       window: Math.max(10, Math.floor(o.window ?? 1000)),
       batchBytes: Math.min(1_800_000, o.batchBytes ?? 256 * 1024),
@@ -422,24 +427,45 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
 
   /**
    * Recomputes whole-index facet counts (used for facets of an empty, unfiltered query on indexes larger than the
-   * window). Reads every document once per facet field — run it from a cron, not per request.
+   * window). Reads every document once per facet field, in rowid ranges of `chunk` rows per statement (each statement
+   * stays well under D1's 30 s limit) — run it from a cron, not per request.
    */
-  async refreshStats(): Promise<{ rowsRead: number; rowsWritten: number }> {
+  async refreshStats(chunk = 200_000): Promise<{ rowsRead: number; rowsWritten: number }> {
     await this.ready();
     const l = this.layout;
-    const stmts: SqlStatement[] = [{ sql: `DELETE FROM ${l.facets}` }];
-    for (const f of this.resolved.facets)
-      stmts.push({
+    const [range] = await this.driver.batch([{ sql: `SELECT min(rid) AS lo, max(rid) AS hi FROM ${l.docs}` }]);
+    const lo = Number(range!.rows[0]?.lo ?? 0);
+    const hi = Number(range!.rows[0]?.hi ?? 0);
+    const counts = new Map<string, Map<string, number>>();
+    const total = { rowsRead: range!.rowsRead, rowsWritten: 0 };
+    for (let from = lo - 1; from < hi; from += chunk) {
+      const stmts = [...this.resolved.facets].map((f) => ({
         sql:
-          `INSERT INTO ${l.facets} (field, value, n) SELECT ?, ${VALUE_EXPR}, count(*) FROM ${l.docs} d, json_each(d.body, ${jsonPath(f)}) j ` +
-          `WHERE j.type NOT IN ('object', 'array', 'null') GROUP BY 2`,
-        params: [f],
+          `SELECT ? AS f, ${VALUE_EXPR} AS v, count(*) AS n FROM ${l.docs} d, json_each(d.body, ${jsonPath(f)}) j ` +
+          `WHERE d.rid > ? AND d.rid <= ? AND j.type NOT IN ('object', 'array', 'null') GROUP BY 2`,
+        params: [f, from, from + chunk],
+      }));
+      if (!stmts.length) break;
+      for (const r of await this.driver.batch(stmts)) {
+        total.rowsRead += r.rowsRead;
+        for (const row of r.rows) {
+          const f = String(row.f);
+          let m = counts.get(f);
+          if (!m) counts.set(f, (m = new Map()));
+          m.set(String(row.v), (m.get(String(row.v)) ?? 0) + Number(row.n));
+        }
+      }
+    }
+    const rows = [...counts].flatMap(([f, m]) => [...m].map(([v, n]) => [f, v, n]));
+    const writes: SqlStatement[] = [{ sql: `DELETE FROM ${l.facets}` }];
+    for (let i = 0; i < rows.length; i += 5000)
+      writes.push({
+        sql: `INSERT INTO ${l.facets} (field, value, n) SELECT j.value ->> 0, j.value ->> 1, j.value ->> 2 FROM json_each(?) j`,
+        params: [JSON.stringify(rows.slice(i, i + 5000))],
       });
-    stmts.push({
-      sql: `INSERT OR REPLACE INTO ${l.meta} (key, value) VALUES ('facets_at', ?)`,
-      params: [new Date().toISOString()],
-    });
-    return sumRows(await this.driver.batch(stmts));
+    writes.push({ sql: `INSERT OR REPLACE INTO ${l.meta} (key, value) VALUES ('facets_at', ?)`, params: [new Date().toISOString()] });
+    const w = sumRows(await this.driver.batch(writes));
+    return { rowsRead: total.rowsRead + w.rowsRead, rowsWritten: w.rowsWritten };
   }
 
   /**
@@ -769,19 +795,43 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
       windowSql = `SELECT d.rid AS rid FROM ${l.docs} d ${rs ? `WHERE ${rs}` : ''} ORDER BY d.rid DESC LIMIT ?`;
       wp.push(W + 1);
     }
-    const useStats = !m && !hasRange && ctx.facetFields.length > 0;
     const facetLimit = ctx.req.facetLimit ?? DEFAULT_FACET_LIMIT;
-    let wsql = `WITH m AS MATERIALIZED (${windowSql}) SELECT 'n' AS k, NULL AS v, count(*) AS n, min(rid) AS r, (SELECT max(rid) FROM ${l.docs}) AS mx, (SELECT min(rid) FROM ${l.docs}) AS mn FROM m`;
-    ctx.facetFields.forEach((f, i) => {
-      wsql += ` UNION ALL SELECT * FROM (SELECT 'f${i}', ${VALUE_EXPR}, count(*), NULL, NULL, NULL FROM m JOIN ${l.docs} d ON d.rid = m.rid, json_each(d.body, ${jsonPath(f)}) j WHERE j.type NOT IN ('object', 'array', 'null') GROUP BY 2 ORDER BY 3 DESC, 2 LIMIT ?)`;
-      wp.push(facetLimit);
-    });
-    stmts.push({ sql: wsql, params: wp });
-    if (useStats)
+    const unfiltered = !m && !hasRange;
+    // Precomputed whole-index facets serve an unfiltered query; once we know they exist, skip the window entirely.
+    const useStats = unfiltered && ctx.facetFields.length > 0;
+    const windowFacets = ctx.facetFields.length > 0 && !(useStats && this.statsKnown);
+    const needWindow = !unfiltered || windowFacets;
+    const at = { window: -1, stats: -1, hits: -1 };
+    const head = `(SELECT max(rid) FROM ${l.docs}) AS mx, (SELECT min(rid) FROM ${l.docs}) AS mn`;
+    if (needWindow) {
+      let wsql: string;
+      if (windowFacets) {
+        // One pass over the window extracts every facet value (json_each only for array-valued fields).
+        const cols = ctx.facetFields
+          .map((f, i) => `json_extract(d.body, ${jsonPath(f)}) AS v${i}, json_type(d.body, ${jsonPath(f)}) AS t${i}`)
+          .join(', ');
+        wsql = `WITH fv AS MATERIALIZED (SELECT m.rid AS rid, ${cols} FROM (${windowSql}) m JOIN ${l.docs} d ON d.rid = m.rid) SELECT 'n' AS k, NULL AS v, count(*) AS n, min(rid) AS r, ${head} FROM fv`;
+        ctx.facetFields.forEach((_, i) => {
+          const val =
+            `CASE WHEN fv.t${i} = 'array' THEN (CASE j.type WHEN 'true' THEN 'true' WHEN 'false' THEN 'false' ELSE CAST(j.value AS TEXT) END) ` +
+            `WHEN fv.t${i} = 'true' THEN 'true' WHEN fv.t${i} = 'false' THEN 'false' ELSE CAST(fv.v${i} AS TEXT) END`;
+          wsql +=
+            ` UNION ALL SELECT * FROM (SELECT 'f${i}', ${val}, count(*), NULL, NULL, NULL FROM fv ` +
+            `LEFT JOIN json_each(CASE WHEN fv.t${i} = 'array' THEN fv.v${i} END) j ` +
+            `WHERE (fv.t${i} = 'array' AND j.type NOT IN ('object', 'array', 'null')) OR fv.t${i} IN ('text', 'integer', 'real', 'true', 'false') ` +
+            `GROUP BY 2 ORDER BY 3 DESC, 2 LIMIT ?)`;
+        });
+      } else wsql = `SELECT 'n' AS k, NULL AS v, count(*) AS n, min(rid) AS r, ${head} FROM (${windowSql})`;
+      at.window = stmts.length;
+      stmts.push({ sql: wsql, params: [...wp, ...(windowFacets ? ctx.facetFields.map(() => facetLimit) : [])] });
+    }
+    if (useStats) {
+      at.stats = stmts.length;
       stmts.push({
         sql: `SELECT field AS k, value AS v, n FROM ${l.facets} WHERE field IN (SELECT value FROM json_each(?)) ORDER BY n DESC, value`,
         params: [JSON.stringify(ctx.facetFields)],
       });
+    }
 
     // 3. hits.
     const hp: unknown[] = [];
@@ -798,9 +848,8 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
       const order = this.sortOrder(ctx.sort);
       if (m) {
         // Narrow plan: sort the window (exact when the window holds every match; checked when reading).
-        const ip: unknown[] = [];
+        const ip: unknown[] = [...wp];
         const inner = windowSql;
-        ip.push(...wp.slice(0, wp.length - ctx.facetFields.length));
         hitsSql = `WITH m AS MATERIALIZED (${inner}) SELECT d.rid AS rid, ${bodyCols}, ${sel} FROM m JOIN ${l.docs} d ON d.rid = m.rid ${cur ? `WHERE ${cur}` : ''} ORDER BY ${order} LIMIT ? OFFSET ?`;
         hp.unshift(...ip);
       } else {
@@ -841,15 +890,17 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
         hp.push(cur, ...rp, take, skip);
       }
     }
+    at.hits = stmts.length;
     stmts.push({ sql: hitsSql, params: hp });
 
     const read = (res: SqlResult[]): PlanResult => {
       const meta = new Map(res[0]!.rows.map((x) => [String(x.key), x.value]));
+      if (meta.get('facets_at') != null) this.statsKnown = true;
       const docs = Number(meta.get('docs') ?? 0);
-      const win = res[1]!.rows;
-      const head = win.find((x) => x.k === 'n')!;
+      const win = at.window >= 0 ? res[at.window]!.rows : [];
+      const head = win.find((x) => x.k === 'n') ?? { n: docs, r: 0, mx: 0, mn: 0 };
       const n = Number(head.n);
-      const complete = n <= W;
+      const complete = at.window >= 0 ? n <= W : docs <= W;
       let total: number;
       let totalExact = true;
       if (!m && !hasRange) total = docs;
@@ -864,8 +915,8 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
         totalExact = false;
       }
       let facets: Record<string, Record<string, number>> = {};
-      let facetsExact = complete || (!m && !hasRange && useStats);
-      const statsRows = useStats ? res[2]!.rows : [];
+      let facetsExact = complete;
+      const statsRows = at.stats >= 0 ? res[at.stats]!.rows : [];
       const hasStats = useStats && meta.get('facets_at') != null;
       ctx.facetFields.forEach((f, i) => {
         if (hasStats && !complete) {
@@ -885,7 +936,7 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
         facetsExact = false;
       }
       if (!complete && hasStats) facetsExact = false; // as of the last refreshStats()
-      const hitRows = res[useStats ? 3 : 2]!.rows;
+      const hitRows = res[at.hits]!.rows;
       const hasMore = hitRows.length > ctx.limit;
       const rows = hitRows.slice(0, ctx.limit).map((x) => {
         const rid = Number(x.rid);
