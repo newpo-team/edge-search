@@ -29,11 +29,12 @@ changed, including index rows. Row size doesn't matter.
 Measured on D1: **5.0 rows written per new document** with two indexed sort fields = 1 (document) + 1 (id index) +
 1 (FTS row) + 2 (sort indexes); 3.0 without sort indexes. FTS5's segment writes are not billed per term.
 
-| Event                    | Rows written per document | $ per million documents |
-| ------------------------ | ------------------------- | ----------------------- |
-| insert (2 sort indexes)  | 5                         | $5.00                   |
-| insert (no sort indexes) | 3                         | $3.00                   |
-| delete                   | ≈ same as insert          | ≈ $3–5                  |
+| Event                                | Rows written per document (measured) | $ per million documents |
+| ------------------------------------ | ------------------------------------ | ----------------------- |
+| insert (2 indexed sort fields)       | 5.0                                  | $5.00                   |
+| insert (no sort indexes)             | 3 (derived: 5 − 2)                   | $3.00                   |
+| update (re-upsert of an existing id) | 4.0                                  | $4.00                   |
+| delete                               | 2.0                                  | $2.00                   |
 
 The first 50M rows written per month are included: ≈ 10M new documents per month at 5 rows each.
 
@@ -52,7 +53,20 @@ The first 50M rows written per month are included: ≈ 10M new documents per mon
 Cost per query = Worker request + Worker CPU + rows read (+ Durable Object request and duration for DO shards).
 Measured rows read per query class (`window` = 1,000, limit 20; see [benchmarks.md](benchmarks.md)):
 
-<!-- COST-TABLE -->
+| Query class (66-query suite) | Rows read, 1 shard (100k / 1M / 5M) | $ / 1M queries, 1 shard | Rows read, 5M on 4 shards | $ / 1M, 4 shards |
+| ---------------------------- | ----------------------------------- | ----------------------- | ------------------------- | ---------------- |
+| keyword                      | 848 / 1,036 / 1,072                 | $1.18–1.40              | 4,238                     | $4.57            |
+| typeahead (prefix)           | 1,041 / 1,041 / 1,041               | $1.37                   | 4,165                     | $4.50            |
+| filtered                     | 999 / 1,331 / 1,363                 | $1.33–1.69              | 5,312                     | $5.64            |
+| faceted (3 facets)           | 8,051 / 8,846 / 9,122               | $8.38–9.45              | 35,998                    | $36.33           |
+| typo                         | 1,278 / 1,731 / 1,820               | $1.61–2.15              | 7,054                     | $7.38            |
+| sorted                       | 13,962 / 18,189 / 6,742             | $7–19                   | 86,162                    | $86.49           |
+| browse (empty query)         | 13,898 / 3,415 / 3,415              | $3.75–14.23             | 13,661                    | $13.99           |
+
+Cost per query = $0.30/M Workers requests + 1.5 ms CPU ($0.03/M) + rows read × $0.001/M. Rows read do not grow
+with the corpus: they are bounded by the window (1,000 matches per shard), the page and the facet count — and by
+`sortScanLimit` for exact sorts (≈ 4 rows per match). With 25 billion rows read included per month, a deployment
+answering 10M keyword queries a month on 4 shards reads ≈ 42 billion rows: ≈ $17 beyond the allowance.
 
 **Durable Object shards** add $0.15 per million shard calls and duration while the object is active: a 128 MB object
 that is busy continuously costs ≈ 0.125 GB × 2.6M s ≈ 324k GB-s ≈ $4 per month, so duration is bounded by
@@ -63,7 +77,9 @@ that is busy continuously costs ≈ 0.125 GB × 2.6M s ≈ 324k GB-s ≈ $4 per 
 - **Storage**: 5M × 1.8 KB ≈ 9 GB → D1: (9 − 5) × $0.75 ≈ $3/month; DO SQLite: ≈ $0.80/month.
 - **Ingest**: 5M × 5 rows ≈ 25M rows written once (within the 50M monthly allowance); daily churn of 200k postings
   ≈ 1M rows/day ≈ 30M/month (also within the allowance).
-- **Queries**: see the 5M row of the table above, × number of shards for the per-shard window.
+- **Queries** on 4 shards: keyword ≈ 4.2k rows, faceted ≈ 36k rows → 10M queries/month (70% keyword, 30% faceted)
+  ≈ 137 billion rows read ≈ $112/month beyond the included 25 billion; fewer facets or a smaller `window` cut this
+  proportionally. Latency with 4 shards and `rankWindow` 250k: p50 ≈ 70 ms, p95 ≈ 230 ms (server, estimated).
 
 ## Keeping costs down
 

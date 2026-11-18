@@ -49,7 +49,7 @@ only worth it for very uneven shards.
 - **Capacity**: a shard holds ≈ 10 GB ÷ bytes per document. The benchmark job posting (≈ 920 B JSON, 4 text fields,
   prefix index `[3]`, 2 sort indexes) takes ≈ 1.8 KB/document → ≈ 5.5M per shard at the limit; plan for ≤ 60–70% of
   the limit (≈ 3.5M) to leave room for FTS merges and growth.
-- **Latency**: FTS5 scores every match of a relevance query (≈ 2 µs per match per shard). N shards divide the
+- **Latency**: FTS5 scores every match of a relevance query (≈ 2–2.5 µs per match per shard). N shards divide the
   matches per shard by N and run in parallel. A query matching 20% of a 5M corpus is ≈ 1M matches: ≈ 2 s on one
   shard, ≈ 0.5 s on four.
 - **Cost**: rows read per query grow ≈ linearly with N (window + page per shard). See [costs.md](costs.md).

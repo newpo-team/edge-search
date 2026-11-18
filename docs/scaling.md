@@ -5,14 +5,14 @@ from [benchmarks.md](benchmarks.md) (synthetic job postings, ≈ 920 B of JSON e
 
 ## Pick a backend
 
-| Corpus                                                                 | Use                                    | Why                                                                    |
-| ---------------------------------------------------------------------- | -------------------------------------- | ---------------------------------------------------------------------- |
-| snapshot ≤ ~5 MB gzipped (≈ 50k short listings, ≈ 10–20k job postings) | `memory` + R2 snapshot                 | 1–10 ms searches, no per-query storage cost; rebuild on writes         |
-| ≤ ~1M documents, steady writes                                         | `sqlite` on one D1 database            | immediate consistency, ~25–90 ms p50, ≈ 1k rows read per keyword query |
-| 1M – 3M documents                                                      | `sqlite`, or `sharded` with 2 shards   | one database still fits; shard when broad queries get slow             |
-| 3M – 100M documents                                                    | `sharded` (power-of-two N)             | 10 GB per shard; latency ≈ the slowest shard                           |
-| many small tenants                                                     | `sqlite` per tenant in Durable Objects | one object per tenant, storage $0.20/GB-month                          |
-| 100M+ or cold archives                                                 | `segments` (not built)                 | see [segments-design.md](segments-design.md)                           |
+| Corpus                                                                 | Use                                    | Why                                                                     |
+| ---------------------------------------------------------------------- | -------------------------------------- | ----------------------------------------------------------------------- |
+| snapshot ≤ ~5 MB gzipped (≈ 50k short listings, ≈ 10–20k job postings) | `memory` + R2 snapshot                 | 1–10 ms searches, no per-query storage cost; rebuild on writes          |
+| ≤ ~1M documents, steady writes                                         | `sqlite` on one D1 database            | immediate consistency, ~30–110 ms p50, ≈ 1k rows read per keyword query |
+| 1M – 3M documents                                                      | `sqlite`, or `sharded` with 2 shards   | one database still fits; shard when broad queries get slow              |
+| 3M – 100M documents                                                    | `sharded` (power-of-two N)             | 10 GB per shard; latency ≈ the slowest shard                            |
+| many small tenants                                                     | `sqlite` per tenant in Durable Objects | one object per tenant, storage $0.20/GB-month                           |
+| 100M+ or cold archives                                                 | `segments` (not built)                 | see [segments-design.md](segments-design.md)                            |
 
 ## Size a memory index
 
@@ -42,23 +42,36 @@ snapshot: keep it ≤ ~5 MB gzipped, and keep long fields out of the text fields
 The stored body is ~1 KB of it: keeping long fields out of `stored` (when you don't need them returned or
 highlighted) shrinks shards the most. Keep shards under ~60–70% of the limit to leave room for growth.
 
-**Latency.** Relevance ranking scores every match of a query (FTS5 `ORDER BY rank`), ≈ 2 µs per match. Rough
-server time for a broad query on one shard ≈ 15 ms + 2 µs × matches. Splitting into N shards divides matches per
+**Latency.** Relevance ranking scores every match of a query (FTS5 `ORDER BY rank`), ≈ 2–2.5 µs per match. Rough
+server time for a broad query on one shard ≈ 15 ms + 2.4 µs × matches (measured: 1M matches on a 5M shard ≈ 2.4 s). Splitting into N shards divides matches per
 shard by N and runs shards in parallel. Narrow queries (≲ 10k matches) stay in the tens of milliseconds at any size.
+
+Measured (local workerd D1, 66-query suite, server time):
+
+| Documents per shard | p50 / p95 (exhaustive ranking) | p50 / p95 with `rankWindow` (20% of the shard) |
+| ------------------- | ------------------------------ | ---------------------------------------------- |
+| 100k                | 32 / 57 ms                     | —                                              |
+| 1M                  | 104 / 441 ms                   | —                                              |
+| 1.25M               | 121 / 537 ms                   | 67 / 224 ms (250k)                             |
+| 2.5M                | 264 / 1,114 ms                 | 102 / 445 ms (500k)                            |
+| 5M                  | 516 / 2,511 ms                 | —                                              |
+
+On Cloudflare add the Worker ↔ D1 round trips (≈ 5–15 ms each; most queries need one) — see
+[benchmarks.md](benchmarks.md).
 
 **Writes.** One D1 database ingested ≈ 2,900 documents/s from one writer (remote, 100k-document run); writes to
 different shards proceed in parallel.
 
 ## Knobs
 
-| Option (sqlite)   | Default | Raise it                                                     | Lower it                                                      |
-| ----------------- | ------- | ------------------------------------------------------------ | ------------------------------------------------------------- |
-| `window`          | 1000    | exact counts/facets for more queries                         | fewer rows read per query (≈ window × (3 + facets))           |
+| Option (sqlite)   | Default | Raise it                                                              | Lower it                                                      |
+| ----------------- | ------- | --------------------------------------------------------------------- | ------------------------------------------------------------- |
+| `window`          | 1000    | exact counts/facets for more queries                                  | fewer rows read per query (≈ window × (3 + facets))           |
 | `sortScanLimit`   | 20000   | exact sorting of broader queries (rows read ≈ 4 × matches, per shard) | cheaper sorted queries (window-sorted beyond)                 |
-| `rankWindow`      | off     | —                                                            | bound latency on big shards: rank only the most recent N docs |
-| `prefixIndex`     | `[3]`   | `[2, 3]`: faster 2-letter prefixes (+17% size)               | `false`: smallest index                                       |
-| `minPrefixLength` | 3       | fewer, cheaper completions                                   | 2-letter typeahead (slow on big shards without `[2]`)         |
-| `indexSortable`   | true    | —                                                            | `false` / a list: −1 row written per doc per field            |
+| `rankWindow`      | off     | —                                                                     | bound latency on big shards: rank only the most recent N docs |
+| `prefixIndex`     | `[3]`   | `[2, 3]`: faster 2-letter prefixes (+17% size)                        | `false`: smallest index                                       |
+| `minPrefixLength` | 3       | fewer, cheaper completions                                            | 2-letter typeahead (slow on big shards without `[2]`)         |
+| `indexSortable`   | true    | —                                                                     | `false` / a list: −1 row written per doc per field            |
 
 Request-level: send `prefix: false` for submitted searches (completion of the last word roughly doubles the
 ranking cost); request facets only when the UI shows them (each facet adds ≈ 1 row per window match).
