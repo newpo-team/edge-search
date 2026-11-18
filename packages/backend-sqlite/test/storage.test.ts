@@ -38,6 +38,13 @@ describe('sqlite storage', () => {
     expect(s.hits.length).toBeGreaterThan(0);
   });
 
+  it('completes only prefixes of at least minPrefixLength letters', async () => {
+    const ix = make(new DatabaseSync(':memory:'), { minPrefixLength: 3 });
+    await ix.upsert(products);
+    expect((await ix.search({ q: 'he' })).total).toBe(0);
+    expect((await ix.search({ q: 'hey' })).hits[0]?.id).toBe('heygen');
+  });
+
   it('exports every document in insertion order', async () => {
     const ix = make(new DatabaseSync(':memory:'));
     await ix.upsert(products);

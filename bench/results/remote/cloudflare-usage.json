@@ -1,0 +1,21 @@
+{
+  "measured_at": "2026-11-18",
+  "source": "Cloudflare GraphQL analytics (d1AnalyticsAdaptiveGroups, workersInvocationsAdaptive)",
+  "prices": {
+    "d1_rows_read_per_million": 0.001,
+    "d1_rows_written_per_million": 1.0,
+    "d1_storage_gb_month": 0.75,
+    "workers_requests_per_million": 0.3,
+    "workers_cpu_per_million_ms": 0.02,
+    "included_workers_paid": "D1: 25B rows read, 50M rows written, 5 GB per month; Workers: 10M requests, 30M CPU ms",
+    "checked": "developers.cloudflare.com pricing pages, 2026-11-18"
+  },
+  "runs": [
+    { "what": "D1 FTS5 probe (es-bench-probe): 100k-row inserts + query shapes", "rows_written": 300004, "rows_read": 503000, "approx": true },
+    { "what": "Durable Object FTS5 probe (es-bench-do-probe)", "rows_written": 2009, "rows_read": 5600, "requests": 3 },
+    { "what": "D1 100k calibration (es-bench-100k + es-bench-worker): load, maintenance, 66 queries x 11", "rows_written": 525497, "rows_read": 6476463, "read_queries": 3345, "write_queries": 2165, "worker_requests": 601, "worker_cpu_ms_p50": 0.875, "worker_cpu_ms_p90": 2.0 }
+  ],
+  "list_price_usd": { "rows_written": 0.83, "rows_read": 0.007, "requests_cpu_storage": 0.01, "total": 0.85 },
+  "billed_usd_expected": 0,
+  "note": "All usage fell within the Workers Paid included allowances (account total this month at the time: 10.4M of 50M rows written, 1.26B of 25B rows read). All es-bench-* resources were deleted after the runs."
+}
