@@ -127,7 +127,8 @@ export interface SqliteStats {
   termsAt: string | null;
 }
 
-type CursorState = { r: number; s?: number; v?: Array<number | string | null> };
+/** Resume point: rowid, rank or sort values, and `o: 1` when the results are the partial-match (OR) fallback. */
+type CursorState = { r: number; s?: number; v?: Array<number | string | null>; o?: 1 };
 
 interface Expansion {
   /** include term index → alternatives (terms; prefix terms end with '*'). */
@@ -557,7 +558,17 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
 
     let exp = this.expansion(parsed, new Map());
     const checks = fuzzy ? this.vocabChecks(parsed) : [];
-    const ctx: QueryCtx = { parsed, filters, sort, facetFields, limit, offset, after, req, mode: 'and' };
+    const ctx: QueryCtx = {
+      parsed,
+      filters,
+      sort,
+      facetFields,
+      limit,
+      offset,
+      after,
+      req,
+      mode: after?.o ? 'or' : 'and',
+    };
 
     let plan = this.plan(ctx, exp);
     let res = await run([...(checks.length ? [this.vocabStatement(checks)] : []), ...plan.statements]);
@@ -576,7 +587,7 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
     }
     let out = plan.read(res);
     // Nothing matches every word: fall back to documents matching any of them (ranked by BM25).
-    if (out.total === 0 && parsed.include.length > 1 && !after) {
+    if (out.total === 0 && parsed.include.length > 1 && ctx.mode === 'and') {
       ctx.mode = 'or';
       plan = this.plan(ctx, exp);
       out = plan.read(await run(plan.statements));
@@ -598,7 +609,7 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
       const shown = project(storedPart(s, body), req.fields);
       if (shown) hit.doc = shown;
       if (sort.length) hit.sort = row.sort ?? [];
-      if (req.hitCursors) hit.cursor = encodeCursor(key, row.cursor);
+      if (req.hitCursors) hit.cursor = encodeCursor(key, ctx.mode === 'or' ? { ...row.cursor, o: 1 } : row.cursor);
       Object.assign(hit, annotate(body, s.textFields, s.analyzer, matcher, req));
       return hit;
     });
@@ -616,7 +627,8 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
       page: after ? 0 : page,
       pages,
       limit,
-      cursor: last && out.hasMore ? encodeCursor(key, last.cursor) : null,
+      cursor:
+        last && out.hasMore ? encodeCursor(key, ctx.mode === 'or' ? { ...last.cursor, o: 1 } : last.cursor) : null,
       took: ms(now() - t0),
       version: out.version,
       meta: {
@@ -1075,7 +1087,6 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
     return `(${ors.join(' OR ')})`;
   }
 }
-
 
 /**
  * Facet counting in one pass over a set of documents: `fv` extracts every facet field's value (and JSON type) once
