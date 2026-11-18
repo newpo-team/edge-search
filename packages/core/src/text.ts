@@ -45,6 +45,7 @@ const WORD_RE = /[\p{L}\p{N}\p{M}]+/gu;
 // Scripts written without spaces between words: segment these runs with Intl.Segmenter (or bigrams).
 const NOSPACE_RE =
   /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]+/gu;
+const ASCII_RE = /^[\x00-\x7f]*$/;
 const KANA_RE = /[\p{Script=Hiragana}\p{Script=Katakana}]/u;
 
 type SegmenterLike = { segment(s: string): Iterable<{ segment: string; index: number; isWordLike?: boolean }> };
@@ -114,6 +115,10 @@ export function createAnalyzer(options: TextOptions = {}): Analyzer {
     for (const m of text.matchAll(WORD_RE)) {
       const raw = m[0];
       const base = m.index;
+      if (ASCII_RE.test(raw)) {
+        out.push({ term: term(raw.toLowerCase()), start: base, end: base + raw.length });
+        continue;
+      }
       // Split out runs of space-less scripts; everything else is one word.
       let last = 0;
       for (const r of raw.matchAll(NOSPACE_RE)) {
@@ -127,7 +132,9 @@ export function createAnalyzer(options: TextOptions = {}): Analyzer {
   };
 
   function pushWord(out: Word[], w: string, start: number) {
-    out.push({ term: term(normalize(w)), start, end: start + w.length });
+    // Fast path: plain ASCII needs no Unicode normalization.
+    const n = ASCII_RE.test(w) ? w.toLowerCase() : normalize(w);
+    out.push({ term: term(n), start, end: start + w.length });
   }
 
   function segmentRun(out: Word[], run: string, start: number) {

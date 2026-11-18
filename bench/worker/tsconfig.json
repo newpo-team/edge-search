@@ -1,0 +1,10 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": { "noEmit": true, "types": ["@cloudflare/workers-types"], "allowImportingTsExtensions": true,
+    "paths": {
+      "@edge-search/core": ["../../packages/core/src/index.ts"],
+      "@edge-search/sqlite": ["../../packages/backend-sqlite/src/index.ts"],
+      "@edge-search/sharded": ["../../packages/backend-sharded/src/index.ts"]
+    } },
+  "include": ["src"]
+}

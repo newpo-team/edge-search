@@ -8,7 +8,7 @@ import type { SearchSchema } from '@edge-search/core';
 export interface SqliteTuning {
   /** Matches examined for counts / facets (default 1,000). */
   window?: number;
-  /** FTS5 prefix indexes (default [2, 3]). */
+  /** FTS5 prefix indexes (default [3]). */
   prefixIndex?: number[] | false;
   /** B-tree indexes on sortable fields (default true). */
   indexSortable?: boolean | string[];

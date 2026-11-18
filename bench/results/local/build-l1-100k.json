@@ -1,0 +1,1 @@
+{"start":0,"count":100000,"seconds":25,"docsPerSecond":4068,"maintain":[{"ms":2667,"terms":6058,"facetRows":18585}],"shards":[{"docs":100000,"version":175,"bytes":179990528,"terms":6058,"facetsAt":"2026-11-18T05:22:55.743Z","termsAt":"2026-11-18T05:22:53.131Z"}]}

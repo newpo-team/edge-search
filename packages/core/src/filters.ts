@@ -32,7 +32,7 @@ const scalars = (field: string, v: unknown): string[] => {
  */
 export function normalizeFilters(
   schema: ResolvedSchema,
-  filters: Record<string, FilterCondition> | undefined,
+  filters: Record<string, FilterCondition | null | undefined> | undefined,
 ): NormalizedFilter[] {
   const out: NormalizedFilter[] = [];
   for (const [field, cond] of Object.entries(filters ?? {})) {
