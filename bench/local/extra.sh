@@ -25,6 +25,8 @@ stop_worker() {
   echo "worker still running after stop"; exit 1
 }
 trap stop_worker EXIT
+L4=$(f 4:0 4:1 4:2 4:3)
+warm() { for p in ${1//,/ }; do cat "$p" > /dev/null; done; }
 q() { npx tsx bench/run.ts --layout "$1" --queries --reps "$REPS" --out "$OUT/$2.json" "${@:3}" > /dev/null; echo "measured $2"; }
 
 START_AT=${START_AT:-rw}
@@ -34,9 +36,9 @@ for s in "${STEPS[@]}"; do
   [ "$s" = "$START_AT" ] && run=1
   [ $run = 1 ] || continue
   case $s in
-    rw) start_worker; q 1 l1-5m-rw1m --rankWindow 1000000; q 4 l4-5m-rw250k --rankWindow 250000; stop_worker ;;
+    rw) warm "$L1"; start_worker; q 1 l1-5m-rw1m --rankWindow 1000000; stop_worker; warm "$L4"; start_worker; q 4 l4-5m-rw250k --rankWindow 250000; stop_worker ;;
     b100k) rm -f "$L1" "$L1-wal" "$L1-shm"; npx tsx bench/local/build.ts --files "$L1" --start 0 --count 100000 --maintain > "$OUT/build-l1-100k.json"; echo "built l1-100k" ;;
-    m100k) start_worker; q 1 l1-100k; stop_worker ;;
+    m100k) warm "$L1"; start_worker; q 1 l1-100k; stop_worker ;;
     writes)
       start_worker
       curl -s -X POST "http://127.0.0.1:8787/load?layout=1&start=0&count=2000" > "$OUT/writes-update-2000.json"
@@ -45,7 +47,7 @@ for s in "${STEPS[@]}"; do
       echo "measured writes: $(cat $OUT/writes-update-2000.json) $(cat $OUT/writes-delete-2000.json)"
       stop_worker ;;
     b1m) npx tsx bench/local/build.ts --files "$L1" --start 100000 --count 900000 --maintain > "$OUT/build-l1-1m.json"; echo "built l1-1m" ;;
-    m1m) start_worker; q 1 l1-1m; stop_worker ;;
+    m1m) warm "$L1"; start_worker; q 1 l1-1m; stop_worker ;;
   esac
 done
 echo "extra done"

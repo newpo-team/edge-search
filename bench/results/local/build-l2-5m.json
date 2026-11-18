@@ -1,0 +1,25 @@
+{
+ "start": 0,
+ "count": 5000000,
+ "seconds": 1198,
+ "docsPerSecond": 4172,
+ "rowsWritten": null,
+ "note": "build summary reconstructed from the progress log (the process was stopped during its old per-facet maintenance pass); maintenance re-run with the single-pass refreshStats, see maintain-l2-5m.jsonl",
+ "maintain": [
+  {
+   "file": "96f578b298741.sqlite",
+   "termsMs": 257420,
+   "terms": 20894,
+   "facetsMs": 31549,
+   "facetRows": 328060
+  },
+  {
+   "file": "070b9b325e7ee.sqlite",
+   "termsMs": 83569,
+   "terms": 20915,
+   "facetsMs": 66421,
+   "facetRows": 329003
+  }
+ ],
+ "shards": []
+}

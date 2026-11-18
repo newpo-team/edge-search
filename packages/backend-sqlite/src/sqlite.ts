@@ -448,8 +448,8 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
 
   /**
    * Recomputes whole-index facet counts (used for facets of an empty, unfiltered query on indexes larger than the
-   * window). Reads every document once per facet field, in rowid ranges of `chunk` rows per statement (each statement
-   * stays well under D1's 30 s limit) — run it from a cron, not per request.
+   * window). Reads every document once (all facet fields in one pass), in rowid ranges of `chunk` rows per statement
+   * (each statement stays well under D1's 30 s limit) — run it from a cron, not per request.
    */
   async refreshStats(chunk = 200_000): Promise<{ rowsRead: number; rowsWritten: number }> {
     await this.ready();
@@ -459,18 +459,16 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
     const hi = Number(range!.rows[0]?.hi ?? 0);
     const counts = new Map<string, Map<string, number>>();
     const total = { rowsRead: range!.rowsRead, rowsWritten: 0 };
-    for (let from = lo - 1; from < hi; from += chunk) {
-      const stmts = [...this.resolved.facets].map((f) => ({
-        sql:
-          `SELECT ? AS f, ${VALUE_EXPR} AS v, count(*) AS n FROM ${l.docs} d, json_each(d.body, ${jsonPath(f)}) j ` +
-          `WHERE d.rid > ? AND d.rid <= ? AND j.type NOT IN ('object', 'array', 'null') GROUP BY 2`,
-        params: [f, from, from + chunk],
-      }));
-      if (!stmts.length) break;
-      for (const r of await this.driver.batch(stmts)) {
-        total.rowsRead += r.rowsRead;
-        for (const row of r.rows) {
-          const f = String(row.f);
+    const fields = [...this.resolved.facets];
+    if (fields.length) {
+      // One statement per chunk reads each document once for all facet fields.
+      const fs = facetSql(fields, `${l.docs} d WHERE d.rid > ? AND d.rid <= ?`);
+      const sql = `WITH ${fs.cte} ${fields.map((_, i) => fs.group(i)).join(' UNION ALL ')}`;
+      for (let from = lo - 1; from < hi; from += chunk) {
+        const [r] = await this.driver.batch([{ sql, params: [from, from + chunk] }]);
+        total.rowsRead += r!.rowsRead;
+        for (const row of r!.rows) {
+          const f = fields[Number(String(row.k).slice(1))]!;
           let m = counts.get(f);
           if (!m) counts.set(f, (m = new Map()));
           m.set(String(row.v), (m.get(String(row.v)) ?? 0) + Number(row.n));
@@ -848,19 +846,10 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
       let wsql: string;
       if (windowFacets) {
         // One pass over the window extracts every facet value (json_each only for array-valued fields).
-        const cols = ctx.facetFields
-          .map((f, i) => `json_extract(d.body, ${jsonPath(f)}) AS v${i}, json_type(d.body, ${jsonPath(f)}) AS t${i}`)
-          .join(', ');
-        wsql = `WITH fv AS MATERIALIZED (SELECT m.rid AS rid, ${cols} FROM (${windowSql}) m JOIN ${l.docs} d ON d.rid = m.rid) SELECT 'n' AS k, NULL AS v, count(*) AS n, min(rid) AS r, ${head} FROM fv`;
+        const fs = facetSql(ctx.facetFields, `(${windowSql}) m JOIN ${l.docs} d ON d.rid = m.rid`);
+        wsql = `WITH ${fs.cte} SELECT 'n' AS k, NULL AS v, count(*) AS n, min(rid) AS r, ${head} FROM fv`;
         ctx.facetFields.forEach((_, i) => {
-          const val =
-            `CASE WHEN fv.t${i} = 'array' THEN (CASE j.type WHEN 'true' THEN 'true' WHEN 'false' THEN 'false' ELSE CAST(j.value AS TEXT) END) ` +
-            `WHEN fv.t${i} = 'true' THEN 'true' WHEN fv.t${i} = 'false' THEN 'false' ELSE CAST(fv.v${i} AS TEXT) END`;
-          wsql +=
-            ` UNION ALL SELECT * FROM (SELECT 'f${i}', ${val}, count(*), NULL, NULL, NULL FROM fv ` +
-            `LEFT JOIN json_each(CASE WHEN fv.t${i} = 'array' THEN fv.v${i} END) j ` +
-            `WHERE (fv.t${i} = 'array' AND j.type NOT IN ('object', 'array', 'null')) OR fv.t${i} IN ('text', 'integer', 'real', 'true', 'false') ` +
-            `GROUP BY 2 ORDER BY 3 DESC, 2 LIMIT ?)`;
+          wsql += ` UNION ALL SELECT k, v, n, NULL, NULL, NULL FROM (${fs.group(i)} ORDER BY 3 DESC, 2 LIMIT ?)`;
         });
       } else wsql = `SELECT 'n' AS k, NULL AS v, count(*) AS n, min(rid) AS r, ${head} FROM (${windowSql})`;
       at.window = stmts.length;
@@ -1088,6 +1077,31 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
 }
 
 const VALUE_EXPR = `CASE j.type WHEN 'true' THEN 'true' WHEN 'false' THEN 'false' ELSE CAST(j.value AS TEXT) END`;
+
+/**
+ * Facet counting in one pass over a set of documents: `fv` extracts every facet field's value (and JSON type) once
+ * per document; each facet is then a GROUP BY over `fv`, using json_each only for array-valued fields.
+ * `from` is a FROM clause whose rows expose the document as `d`.
+ */
+function facetSql(fields: readonly string[], from: string): { cte: string; group: (i: number) => string } {
+  const cols = fields
+    .map((f, i) => `json_extract(d.body, ${jsonPath(f)}) AS v${i}, json_type(d.body, ${jsonPath(f)}) AS t${i}`)
+    .join(', ');
+  return {
+    cte: `fv AS MATERIALIZED (SELECT d.rid AS rid${cols ? `, ${cols}` : ''} FROM ${from})`,
+    group: (i) => {
+      const val =
+        `CASE WHEN fv.t${i} = 'array' THEN (CASE j.type WHEN 'true' THEN 'true' WHEN 'false' THEN 'false' ELSE CAST(j.value AS TEXT) END) ` +
+        `WHEN fv.t${i} = 'true' THEN 'true' WHEN fv.t${i} = 'false' THEN 'false' ELSE CAST(fv.v${i} AS TEXT) END`;
+      return (
+        `SELECT 'f${i}' AS k, ${val} AS v, count(*) AS n FROM fv ` +
+        `LEFT JOIN json_each(CASE WHEN fv.t${i} = 'array' THEN fv.v${i} END) j ` +
+        `WHERE (fv.t${i} = 'array' AND j.type NOT IN ('object', 'array', 'null')) OR fv.t${i} IN ('text', 'integer', 'real', 'true', 'false') ` +
+        `GROUP BY 2`
+      );
+    },
+  };
+}
 
 interface QueryCtx {
   parsed: ParsedQuery;
