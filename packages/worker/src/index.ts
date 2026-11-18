@@ -21,25 +21,69 @@ import { openConfigured } from './open.js';
 export { SearchShard, type ShardSpec } from './shard.js';
 export { checkConfig } from './config.js';
 export type * from './config.js';
-export { handleHttp, searchFromQuery, HttpError } from './http.js';
+export { handleHttp, searchFromQuery, HttpError, type HttpContext } from './http.js';
 export { enqueue, exportIndex, ingestObject, listObjects, type IngestMessage } from './ingest.js';
 export { openConfigured, loadSource, type OpenedIndex } from './open.js';
 
-interface QueueBatch {
+/** The queue batch shape the consumer handles. */
+export interface QueueBatch {
   messages: Array<{ body: IngestMessage; ack(): void; retry(o?: { delaySeconds?: number }): void; attempts: number }>;
 }
 
-export function createSearchWorker(config: SearchWorkerConfig | ((env: SearchWorkerEnv) => SearchWorkerConfig)) {
-  const resolve = (env: SearchWorkerEnv) => checkConfig(typeof config === 'function' ? config(env) : config);
+type ConfigSource = SearchWorkerConfig | ((env: SearchWorkerEnv) => SearchWorkerConfig);
+let registered: ConfigSource | null = null;
 
-  const open = (env: SearchWorkerEnv, index: string) => {
-    const c = resolve(env);
-    const ix = c.indexes[index];
-    if (!ix) throw new Error(`no index named ${index}`);
-    return openConfigured(env, index, ix);
-  };
+function resolveConfig(env: SearchWorkerEnv, config: ConfigSource | null = registered): SearchWorkerConfig {
+  if (!config) throw new Error('call createSearchWorker(config) before using SearchRpc');
+  return checkConfig(typeof config === 'function' ? config(env) : config);
+}
 
-  const handler = {
+function openIndex(env: SearchWorkerEnv, index: string, config: ConfigSource | null = registered) {
+  const c = resolveConfig(env, config);
+  const ix = c.indexes[index];
+  if (!ix) throw new Error(`no index named ${index}`);
+  return openConfigured(env, index, ix);
+}
+
+/**
+ * Service-binding RPC: `env.SEARCH.search('jobs', { q })`. Callers on a service binding are trusted (no API key).
+ * Export a subclass from your Worker: `export class Search extends SearchRpc {}` (config from createSearchWorker).
+ */
+export class SearchRpc extends WorkerEntrypoint<SearchWorkerEnv> {
+  async search(index: string, req: SearchRequest = {}): Promise<SearchResponse<Doc>> {
+    return (await openIndex(this.env, index)).index.search(req);
+  }
+  async upsert(index: string, docs: Doc[]): Promise<WriteResult> {
+    return (await openIndex(this.env, index)).index.upsert(docs);
+  }
+  async remove(index: string, ids: string[]): Promise<WriteResult> {
+    return (await openIndex(this.env, index)).index.remove(ids);
+  }
+  async get(index: string, ids: string[]): Promise<Doc[]> {
+    return (await openIndex(this.env, index)).index.get(ids);
+  }
+  async count(index: string): Promise<number> {
+    return (await openIndex(this.env, index)).index.count();
+  }
+  async stats(index: string): Promise<Record<string, unknown>> {
+    return (await openIndex(this.env, index)).stats();
+  }
+}
+
+/** The Worker's module handlers. */
+export interface SearchWorkerHandler {
+  fetch(req: Request, env: SearchWorkerEnv, ctx: HttpContext): Promise<Response>;
+  queue(batch: QueueBatch, env: SearchWorkerEnv): Promise<void>;
+  scheduled(event: unknown, env: SearchWorkerEnv): Promise<void>;
+}
+
+/** Registers the config and returns the module handlers (`export default app.handler`) and the RPC class. */
+export function createSearchWorker(config: ConfigSource): { handler: SearchWorkerHandler; Rpc: typeof SearchRpc } {
+  registered = config;
+  const resolve = (env: SearchWorkerEnv) => resolveConfig(env, config);
+  const open = (env: SearchWorkerEnv, index: string) => openIndex(env, index, config);
+
+  const handler: SearchWorkerHandler = {
     fetch(req: Request, env: SearchWorkerEnv, ctx: HttpContext): Promise<Response> {
       return handleHttp(req, env, ctx, resolve(env));
     },
@@ -76,27 +120,5 @@ export function createSearchWorker(config: SearchWorkerConfig | ((env: SearchWor
     },
   };
 
-  /** Service-binding RPC: `env.SEARCH.search('jobs', { q })`. Callers on a service binding are trusted (no key). */
-  class Rpc extends WorkerEntrypoint<SearchWorkerEnv> {
-    async search(index: string, req: SearchRequest = {}): Promise<SearchResponse<Doc>> {
-      return (await open(this.env, index)).index.search(req);
-    }
-    async upsert(index: string, docs: Doc[]): Promise<WriteResult> {
-      return (await open(this.env, index)).index.upsert(docs);
-    }
-    async remove(index: string, ids: string[]): Promise<WriteResult> {
-      return (await open(this.env, index)).index.remove(ids);
-    }
-    async get(index: string, ids: string[]): Promise<Doc[]> {
-      return (await open(this.env, index)).index.get(ids);
-    }
-    async count(index: string): Promise<number> {
-      return (await open(this.env, index)).index.count();
-    }
-    async stats(index: string): Promise<Record<string, unknown>> {
-      return (await open(this.env, index)).stats();
-    }
-  }
-
-  return { handler, Rpc };
+  return { handler, Rpc: SearchRpc };
 }

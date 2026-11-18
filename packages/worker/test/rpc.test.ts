@@ -18,3 +18,20 @@ describe('Durable Object shard', () => {
     expect(page.next).not.toBeNull();
   });
 });
+
+describe('service-binding RPC', () => {
+  it('searches and writes through the SearchService entrypoint', async () => {
+    const search = (env as unknown as { SEARCH: { upsert: Function; search: Function; count: Function; get: Function } }).SEARCH;
+    await search.upsert('sharded', [{ id: 'rpc-1', name: 'Rpc Tool', title: 'remote procedure', tags: [], description: '', category: 'x', rank: 9 }]);
+    const r = (await search.search('sharded', { q: 'remote procedure' })) as SearchResponse;
+    expect(r.hits.map((h) => h.id)).toEqual(['rpc-1']);
+    expect(((await search.get('sharded', ['rpc-1'])) as Array<{ name: string }>)[0]?.name).toBe('Rpc Tool');
+    let err: unknown;
+    try {
+      await search.search('missing', {});
+    } catch (e) {
+      err = e;
+    }
+    expect(String(err)).toMatch(/no index/);
+  });
+});
