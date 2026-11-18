@@ -1,5 +1,5 @@
 {
-  "base": "https://es-bench-worker.q-1.workers.dev",
+  "base": "https://es-bench-worker.<account>.workers.dev",
   "layout": "1",
   "at": "2026-11-18T05:38:12.255Z",
   "load": {

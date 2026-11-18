@@ -51,7 +51,7 @@ const pct = (xs: number[], p: number) => {
 };
 const round = (x: number, d = 1) => Math.round(x * 10 ** d) / 10 ** d;
 
-const out: Record<string, unknown> = { base: base.replace(/\/\/[^/]*@/, '//'), layout, at: new Date().toISOString() };
+const out: Record<string, unknown> = { base: base.replace(/\/\/([^.]+)\.[^.]+\.workers\.dev/, '//$1.<account>.workers.dev'), layout, at: new Date().toISOString() };
 
 if (has('load')) {
   const total = Number(arg('load'));
