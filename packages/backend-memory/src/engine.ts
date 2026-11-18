@@ -40,6 +40,8 @@ export interface EngineMatch {
   prefixes: string[];
   /** Query term → correction used. */
   corrections: Map<string, string>;
+  /** True when no document matched every term and partial matches were returned. */
+  fallback?: boolean;
 }
 
 const PREFIX_WEIGHT = 0.8;
@@ -200,7 +202,7 @@ export class Engine {
       ranked.push([d, Math.round(v * 1e6) / 1e6]);
     }
     ranked = ranked.sort((a, b) => b[1] - a[1] || a[0] - b[0]);
-    return { ranked, terms, prefixes, corrections };
+    return { ranked, terms, prefixes, corrections, fallback: !full && nTerms > 1 && ranked.length > 0 };
   }
 
   /** Docs containing a term / phrase exactly (no typos), across text fields. */

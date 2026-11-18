@@ -39,11 +39,21 @@ export const products: Product[] = [
 
 export type Factory = (s: SearchSchema<Product>, docs: Product[]) => Promise<SearchIndex<Product>>;
 
-export function runContract(name: string, make: Factory): void {
+/** What a backend guarantees beyond the core contract. */
+export interface Capabilities {
+  /** Ties and empty queries come back in global insertion order (false for sharded indexes). Default true. */
+  insertionOrder?: boolean;
+  /** Ranks with corpus-wide statistics (false for sharded indexes, whose shards score locally). Default true. */
+  globalStats?: boolean;
+}
+
+export function runContract(name: string, make: Factory, caps: Capabilities = {}): void {
+  const order = caps.insertionOrder !== false;
+  const stats = caps.globalStats !== false;
   describe(`SearchIndex contract: ${name}`, () => {
     const ids = async (b: SearchIndex<Product>, req: SearchRequest) => (await b.search(req)).hits.map((h) => h.id);
 
-    it('ranks name > title > tags > description', async () => {
+    it.skipIf(!stats)('ranks name > title > tags > description', async () => {
       const b = await make(schema, products);
       const r = await ids(b, { q: 'avatar' });
       expect(r[0]).toBe('avatar-studio');
@@ -176,7 +186,8 @@ export function runContract(name: string, make: Factory): void {
       const b = await make(schema, products);
       await b.upsert([{ ...products[2]!, name: 'Runway ML', tags: ['Editing'] }]);
       expect(await b.count()).toBe(6);
-      expect(await ids(b, { filters: { tags: ['Text to Video'] } })).toEqual(['synthesia', 'kling']);
+      const t2v = await ids(b, { filters: { tags: ['Text to Video'] } });
+      expect(order ? t2v : t2v.sort()).toEqual(['synthesia', 'kling'].sort((a, z) => (order ? 0 : a < z ? -1 : 1)));
       expect(await ids(b, { q: 'runway ml' })).toEqual(['runway']);
       const del = await b.remove(['synthesia', 'nope']);
       expect(del.count).toBe(1);

@@ -543,6 +543,7 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
       const shown = project(storedPart(s, body), req.fields);
       if (shown) hit.doc = shown;
       if (sort.length) hit.sort = row.sort ?? [];
+      if (req.hitCursors) hit.cursor = encodeCursor(key, row.cursor);
       Object.assign(hit, annotate(body, s.textFields, s.analyzer, matcher, req));
       return hit;
     });
@@ -562,7 +563,7 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
       cursor: last && out.hasMore ? encodeCursor(key, last.cursor) : null,
       took: ms(now() - t0),
       version: out.version,
-      meta: { rowsRead: stats.rowsRead, statements: stats.statements, roundTrips: stats.trips },
+      meta: { rowsRead: stats.rowsRead, statements: stats.statements, roundTrips: stats.trips, ...(ctx.mode === 'or' ? { fallback: true } : {}) },
     };
     if (exp.corrections.size) response.suggestion = this.suggestion(parsed, exp.corrections);
     this.version = out.version;

@@ -137,6 +137,8 @@ export interface SearchRequest {
   fields?: readonly string[];
   /** Sharded backend: give up on a shard after this many milliseconds and return partial results. */
   timeoutMs?: number;
+  /** Attach a resume cursor to every hit (`hit.cursor`). Used by the sharded backend to page each shard exactly. */
+  hitCursors?: boolean;
 }
 
 export interface SearchHit<D extends Doc = Doc> {
@@ -151,6 +153,8 @@ export interface SearchHit<D extends Doc = Doc> {
   matches?: Record<string, string[]>;
   /** The hit's sort values, one per `sort` key (only when the request had `sort`). */
   sort?: Array<number | string | null>;
+  /** Cursor resuming right after this hit (only with `hitCursors`). */
+  cursor?: string;
 }
 
 export interface ShardStatus {
