@@ -1,17 +1,1 @@
-{
-  "start": 0,
-  "count": 100000,
-  "seconds": 17,
-  "docsPerSecond": 5980,
-  "maintain": [{ "ms": 1825, "terms": 6058, "facetRows": 18585 }],
-  "shards": [
-    {
-      "docs": 100000,
-      "version": 175,
-      "bytes": 179990528,
-      "terms": 6058,
-      "facetsAt": "2026-11-18T05:30:21.723Z",
-      "termsAt": "2026-11-18T05:30:19.934Z"
-    }
-  ]
-}
+{"start":0,"count":100000,"seconds":16,"docsPerSecond":6296,"rowsWritten":200850,"maintain":[{"ms":1381,"terms":6058,"facetRows":18585}],"shards":[{"docs":100000,"version":175,"bytes":179990528,"terms":6058,"facetsAt":"2026-11-18T08:02:20.271Z","termsAt":"2026-11-18T08:02:18.924Z"}]}

@@ -9,6 +9,9 @@ const start = '<!-- RESULTS -->';
 const end = '<!-- /RESULTS -->';
 const i = s.indexOf(start);
 const j = s.indexOf(end);
-const next = i < 0 ? `${s}\n${start}\n${report}\n${end}\n` : `${s.slice(0, i)}${start}\n\n${report}\n${end}${j < 0 ? '\n' : s.slice(j + end.length)}`;
+const next =
+  i < 0
+    ? `${s}\n${start}\n${report}\n${end}\n`
+    : `${s.slice(0, i)}${start}\n\n${report}\n${end}${j < 0 ? '\n' : s.slice(j + end.length)}`;
 writeFileSync(doc, next);
 console.log('docs/benchmarks.md updated');

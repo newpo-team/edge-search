@@ -74,7 +74,7 @@ with two sort indexes. FTS5 segment writes are not billed per term.
 
 D1 and Durable Object SQLite bill _rows read_ as the rows each cursor yields. FTS5's `ORDER BY rank LIMIT k` yields
 only k rows (it scores and sorts internally), so a relevance query is billed ≈ k rows no matter how many documents
-match — but its CPU time grows with the match count (≈ 2 µs per match). A `count(*)` over a MATCH yields one row per
+match — but its CPU time grows with the match count (≈ 2–2.5 µs per match). A `count(*)` over a MATCH yields one row per
 match. The planner is built around these two facts:
 
 | Statement       | What                                                                                                 | Rows read                       |

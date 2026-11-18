@@ -56,7 +56,7 @@ for (const [label, shards, docs, builds] of configs) {
   );
 }
 out.push(
-  '\n¹ At $1.00 per million rows written beyond the 50M included per month. ² Workers request + 1.5 ms CPU + rows read at list prices.\n',
+  '\n¹ At $1.00 per million rows written beyond the 50M included per month. ² Workers request + 1.5 ms CPU + rows read at list prices, all shards. ³ Local wrangler dev runs every D1 database on one thread, so shards run one after another; on Cloudflare each shard is a separate database and they run in parallel, so a sharded query takes about as long as its slowest shard plus a few ms of merging — estimated by querying one shard of the split alone (hash routing makes shards statistically identical).\n',
 );
 
 out.push('### Per query class\n');
@@ -103,6 +103,9 @@ const remote = read<Run>(`${dir}remote/d1-100k.json`);
 const local = read<Run>(`${dir}local/l1-100k.json`);
 if (remote && local) {
   out.push('\n### Calibration: remote D1 vs local workerd D1 (100k docs, same data and queries)\n');
+  out.push(
+    'Rows read are identical for every class whose code path did not change between the two runs. The remote run predates the final defaults for exact sorts (`sortScanLimit` 100k → 20k) and short prefixes (`minPrefixLength` 3), which explains the sorted / prefix differences.\n',
+  );
   out.push('| Class | rows read remote | rows read local | server p50 remote | server p50 local | client p50 remote |');
   out.push('|---|---|---|---|---|---|');
   for (const c of classes) {

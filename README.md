@@ -104,7 +104,22 @@ dates), 66 typical queries (keyword, typeahead, filtered, faceted, typo, sorted,
 dev's D1 (workerd, same SQLite and the same row counters as production — verified against real D1 at 100k
 documents). Full methodology, per-class tables and raw results: [docs/benchmarks.md](docs/benchmarks.md).
 
-<!-- BENCHMARK-SUMMARY -->
+| Documents | Shards                                  | Storage / shard | Server p50 / p95 | Rows read / query (avg, all shards) | $ / 1M queries¹     |
+| --------- | --------------------------------------- | --------------- | ---------------- | ----------------------------------- | ------------------- |
+| 100k      | 1 (measured on Cloudflare D1)           | 0.18 GB         | 36 / 86 ms       | 5.5k (mixed suite)                  | $5.9                |
+| 1M        | 1                                       | 1.8 GB          | 104 / 441 ms     | 4.6k                                | $5.0                |
+| 5M        | 1                                       | 8.9 GB          | 516 / 2,511 ms   | 3.3k                                | $3.6                |
+| 5M        | 4 (parallel, est.²)                     | 2.2 GB          | 121 / 537 ms     | 20k (keyword: 4.2k)                 | $21 (keyword: $4.6) |
+| 5M        | 4 + `rankWindow` 250k (parallel, est.²) | 2.2 GB          | 67 / 224 ms      | 20k (keyword: 4.2k)                 | $21 (keyword: $4.6) |
+
+Ingest: 5 rows written per document ($5 per million documents beyond the 50M rows/month included); one D1
+database took 2,900 documents/s from one writer. Relevance on a hand-judged set: NDCG@10 0.92–0.93 for every
+backend ([relevance.md](docs/relevance.md)).
+
+¹ List prices beyond the Workers Paid allowances (25 billion rows read/month are included, so most deployments pay
+nothing per query). The mixed suite includes exact sorted queries, the most expensive class.
+² Local wrangler dev serves all D1 databases from one thread; on Cloudflare shards run in parallel, so the estimate is
+one shard of the split measured alone.
 
 ## Documentation
 

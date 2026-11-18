@@ -1,0 +1,752 @@
+{
+  "base": "http://127.0.0.1:8787",
+  "layout": "2s",
+  "at": "2026-11-18T07:56:33.602Z",
+  "stats": {
+    "shards": [
+      {
+        "docs": 2498871,
+        "version": 4373,
+        "bytes": 4469993472,
+        "terms": 20894,
+        "facetsAt": "2026-11-18T06:53:42.644Z",
+        "termsAt": "2026-11-18T06:48:53.768Z"
+      }
+    ]
+  },
+  "queries": {
+    "reps": 5,
+    "byKind": {
+      "keyword": {
+        "queries": 15,
+        "samples": 75,
+        "client": {
+          "p50": 301.7,
+          "p95": 1170.4,
+          "p99": 1217.3
+        },
+        "server": {
+          "p50": 213,
+          "p95": 1107,
+          "p99": 1144
+        },
+        "rowsRead": {
+          "avg": 1072,
+          "max": 1073
+        }
+      },
+      "prefix": {
+        "queries": 10,
+        "samples": 50,
+        "client": {
+          "p50": 467.1,
+          "p95": 1368.8,
+          "p99": 1517.3
+        },
+        "server": {
+          "p50": 403,
+          "p95": 1257,
+          "p99": 1428
+        },
+        "rowsRead": {
+          "avg": 1041,
+          "max": 1050
+        }
+      },
+      "filtered": {
+        "queries": 10,
+        "samples": 50,
+        "client": {
+          "p50": 450.4,
+          "p95": 742.2,
+          "p99": 1326
+        },
+        "server": {
+          "p50": 373,
+          "p95": 646,
+          "p99": 1255
+        },
+        "rowsRead": {
+          "avg": 1341,
+          "max": 3184
+        }
+      },
+      "faceted": {
+        "queries": 10,
+        "samples": 50,
+        "client": {
+          "p50": 358.6,
+          "p95": 1193.1,
+          "p99": 2776.5
+        },
+        "server": {
+          "p50": 294,
+          "p95": 1117,
+          "p99": 2685
+        },
+        "rowsRead": {
+          "avg": 9122,
+          "max": 9124
+        }
+      },
+      "typo": {
+        "queries": 8,
+        "samples": 40,
+        "client": {
+          "p50": 321.6,
+          "p95": 1186.6,
+          "p99": 1447.8
+        },
+        "server": {
+          "p50": 270,
+          "p95": 1042,
+          "p99": 1059
+        },
+        "rowsRead": {
+          "avg": 1814,
+          "max": 2221
+        }
+      },
+      "sorted": {
+        "queries": 8,
+        "samples": 40,
+        "client": {
+          "p50": 92,
+          "p95": 317.6,
+          "p99": 1334.2
+        },
+        "server": {
+          "p50": 48,
+          "p95": 81,
+          "p99": 1120
+        },
+        "rowsRead": {
+          "avg": 5881,
+          "max": 11953
+        }
+      },
+      "browse": {
+        "queries": 3,
+        "samples": 15,
+        "client": {
+          "p50": 65.5,
+          "p95": 616.7,
+          "p99": 616.7
+        },
+        "server": {
+          "p50": 17,
+          "p95": 539,
+          "p99": 539
+        },
+        "rowsRead": {
+          "avg": 3415,
+          "max": 5089
+        }
+      },
+      "all": {
+        "queries": 64,
+        "samples": 320,
+        "client": {
+          "p50": 319.9,
+          "p95": 1205.8,
+          "p99": 1417.6
+        },
+        "server": {
+          "p50": 264,
+          "p95": 1114,
+          "p99": 1257
+        },
+        "rowsRead": {
+          "avg": 3171,
+          "max": 11953
+        }
+      }
+    },
+    "detail": [
+      {
+        "kind": "keyword",
+        "q": "{\"q\":\"software engineer\",\"limit\":20,\"prefix\":false}",
+        "rowsRead": 1072,
+        "total": 470952,
+        "exact": false,
+        "hits": 20,
+        "p50": 1107
+      },
+      {
+        "kind": "keyword",
+        "q": "{\"q\":\"registered nurse\",\"limit\":20,\"prefix\":false}",
+        "rowsRead": 1072,
+        "total": 39573,
+        "exact": false,
+        "hits": 20,
+        "p50": 110
+      },
+      {
+        "kind": "keyword",
+        "q": "{\"q\":\"data scientist\",\"limit\":20,\"prefix\":false}",
+        "rowsRead": 1072,
+        "total": 106344,
+        "exact": false,
+        "hits": 20,
+        "p50": 291
+      },
+      {
+        "kind": "keyword",
+        "q": "{\"q\":\"financial analyst\",\"limit\":20,\"prefix\":false}",
+        "rowsRead": 1072,
+        "total": 66594,
+        "exact": false,
+        "hits": 20,
+        "p50": 213
+      },
+      {
+        "kind": "keyword",
+        "q": "{\"q\":\"mechanical engineer\",\"limit\":20,\"prefix\":false}",
+        "rowsRead": 1072,
+        "total": 25565,
+        "exact": false,
+        "hits": 20,
+        "p50": 271
+      },
+      {
+        "kind": "keyword",
+        "q": "{\"q\":\"product manager\",\"limit\":20,\"prefix\":false}",
+        "rowsRead": 1072,
+        "total": 167788,
+        "exact": false,
+        "hits": 20,
+        "p50": 490
+      },
+      {
+        "kind": "keyword",
+        "q": "{\"q\":\"machine learning engineer\",\"limit\":20,\"prefix\":false}",
+        "rowsRead": 1073,
+        "total": 71852,
+        "exact": false,
+        "hits": 20,
+        "p50": 366
+      },
+      {
+        "kind": "keyword",
+        "q": "{\"q\":\"nurse practitioner icu\",\"limit\":20,\"prefix\":false}",
+        "rowsRead": 1072,
+        "total": 1717,
+        "exact": false,
+        "hits": 20,
+        "p50": 43
+      },
+      {
+        "kind": "keyword",
+        "q": "{\"q\":\"kubernetes aws\",\"limit\":20,\"prefix\":false}",
+        "rowsRead": 1071,
+        "total": 28120,
+        "exact": false,
+        "hits": 20,
+        "p50": 127
+      },
+      {
+        "kind": "keyword",
+        "q": "{\"q\":\"senior backend engineer\",\"limit\":20,\"prefix\":false}",
+        "rowsRead": 1073,
+        "total": 19914,
+        "exact": false,
+        "hits": 20,
+        "p50": 358
+      },
+      {
+        "kind": "keyword",
+        "q": "{\"q\":\"postdoctoral researcher genomics\",\"limit\":20,\"prefix\":false}",
+        "rowsRead": 1073,
+        "total": 1864,
+        "exact": false,
+        "hits": 20,
+        "p50": 35
+      },
+      {
+        "kind": "keyword",
+        "q": "{\"q\":\"quantitative analyst\",\"limit\":20,\"prefix\":false}",
+        "rowsRead": 1072,
+        "total": 28608,
+        "exact": false,
+        "hits": 20,
+        "p50": 121
+      },
+      {
+        "kind": "keyword",
+        "q": "{\"q\":\"physical therapist\",\"limit\":20,\"prefix\":false}",
+        "rowsRead": 1072,
+        "total": 40131,
+        "exact": false,
+        "hits": 20,
+        "p50": 109
+      },
+      {
+        "kind": "keyword",
+        "q": "{\"q\":\"devops engineer terraform\",\"limit\":20,\"prefix\":false}",
+        "rowsRead": 1073,
+        "total": 15478,
+        "exact": false,
+        "hits": 20,
+        "p50": 292
+      },
+      {
+        "kind": "keyword",
+        "q": "{\"q\":\"research scientist nlp\",\"limit\":20,\"prefix\":false}",
+        "rowsRead": 1072,
+        "total": 2973,
+        "exact": false,
+        "hits": 20,
+        "p50": 183
+      },
+      {
+        "kind": "prefix",
+        "q": "{\"q\":\"softw\",\"limit\":10}",
+        "rowsRead": 1040,
+        "total": 554688,
+        "exact": false,
+        "hits": 10,
+        "p50": 1217
+      },
+      {
+        "kind": "prefix",
+        "q": "{\"q\":\"regis\",\"limit\":10}",
+        "rowsRead": 1040,
+        "total": 39573,
+        "exact": false,
+        "hits": 10,
+        "p50": 98
+      },
+      {
+        "kind": "prefix",
+        "q": "{\"q\":\"data sci\",\"limit\":10}",
+        "rowsRead": 1041,
+        "total": 164986,
+        "exact": false,
+        "hits": 10,
+        "p50": 404
+      },
+      {
+        "kind": "prefix",
+        "q": "{\"q\":\"mech\",\"limit\":10}",
+        "rowsRead": 1040,
+        "total": 25565,
+        "exact": false,
+        "hits": 10,
+        "p50": 77
+      },
+      {
+        "kind": "prefix",
+        "q": "{\"q\":\"pyth\",\"limit\":10}",
+        "rowsRead": 1040,
+        "total": 481942,
+        "exact": false,
+        "hits": 10,
+        "p50": 898
+      },
+      {
+        "kind": "prefix",
+        "q": "{\"q\":\"product man\",\"limit\":10}",
+        "rowsRead": 1041,
+        "total": 282806,
+        "exact": false,
+        "hits": 10,
+        "p50": 758
+      },
+      {
+        "kind": "prefix",
+        "q": "{\"q\":\"nurse pr\",\"limit\":10}",
+        "rowsRead": 1050,
+        "total": 77968,
+        "exact": false,
+        "hits": 10,
+        "p50": 162
+      },
+      {
+        "kind": "prefix",
+        "q": "{\"q\":\"kube\",\"limit\":10}",
+        "rowsRead": 1040,
+        "total": 151511,
+        "exact": false,
+        "hits": 10,
+        "p50": 289
+      },
+      {
+        "kind": "prefix",
+        "q": "{\"q\":\"machine lea\",\"limit\":10}",
+        "rowsRead": 1041,
+        "total": 73382,
+        "exact": false,
+        "hits": 10,
+        "p50": 312
+      },
+      {
+        "kind": "prefix",
+        "q": "{\"q\":\"analy\",\"limit\":10}",
+        "rowsRead": 1040,
+        "total": 581945,
+        "exact": false,
+        "hits": 10,
+        "p50": 1234
+      },
+      {
+        "kind": "filtered",
+        "q": "{\"q\":\"software engineer\",\"limit\":20,\"prefix\":false,\"filters\":{\"state\":\"CA\"}}",
+        "rowsRead": 1072,
+        "total": 123645,
+        "exact": false,
+        "hits": 20,
+        "p50": 646
+      },
+      {
+        "kind": "filtered",
+        "q": "{\"q\":\"registered nurse\",\"limit\":20,\"prefix\":false,\"filters\":{\"remote\":true}}",
+        "rowsRead": 1072,
+        "total": 6680,
+        "exact": false,
+        "hits": 20,
+        "p50": 100
+      },
+      {
+        "kind": "filtered",
+        "q": "{\"q\":\"data scientist\",\"limit\":20,\"prefix\":false,\"filters\":{\"visa_sponsor\":true,\"state\":{\"any\":[\"NY\",\"NJ\"]}}}",
+        "rowsRead": 1072,
+        "total": 13946,
+        "exact": false,
+        "hits": 20,
+        "p50": 384
+      },
+      {
+        "kind": "filtered",
+        "q": "{\"q\":\"financial analyst\",\"limit\":20,\"prefix\":false,\"filters\":{\"salary_max\":{\"gte\":150000}}}",
+        "rowsRead": 3184,
+        "total": 44897,
+        "exact": false,
+        "hits": 20,
+        "p50": 230
+      },
+      {
+        "kind": "filtered",
+        "q": "{\"q\":\"mechanical engineer\",\"limit\":20,\"prefix\":false,\"filters\":{\"employment_type\":\"Full-time\",\"seniority\":\"Senior\"}}",
+        "rowsRead": 1072,
+        "total": 2615,
+        "exact": false,
+        "hits": 20,
+        "p50": 406
+      },
+      {
+        "kind": "filtered",
+        "q": "{\"q\":\"product manager\",\"limit\":20,\"prefix\":false,\"filters\":{\"state\":\"CA\"}}",
+        "rowsRead": 1072,
+        "total": 40178,
+        "exact": false,
+        "hits": 20,
+        "p50": 374
+      },
+      {
+        "kind": "filtered",
+        "q": "{\"q\":\"machine learning engineer\",\"limit\":20,\"prefix\":false,\"filters\":{\"remote\":true}}",
+        "rowsRead": 1073,
+        "total": 12003,
+        "exact": false,
+        "hits": 20,
+        "p50": 332
+      },
+      {
+        "kind": "filtered",
+        "q": "{\"q\":\"nurse practitioner icu\",\"limit\":20,\"prefix\":false,\"filters\":{\"visa_sponsor\":true,\"state\":{\"any\":[\"NY\",\"NJ\"]}}}",
+        "rowsRead": 303,
+        "total": 231,
+        "exact": true,
+        "hits": 20,
+        "p50": 313
+      },
+      {
+        "kind": "filtered",
+        "q": "{\"q\":\"kubernetes aws\",\"limit\":20,\"prefix\":false,\"filters\":{\"salary_max\":{\"gte\":150000}}}",
+        "rowsRead": 2415,
+        "total": 24432,
+        "exact": false,
+        "hits": 20,
+        "p50": 177
+      },
+      {
+        "kind": "filtered",
+        "q": "{\"q\":\"senior backend engineer\",\"limit\":20,\"prefix\":false,\"filters\":{\"employment_type\":\"Full-time\",\"seniority\":\"Senior\"}}",
+        "rowsRead": 1073,
+        "total": 9662,
+        "exact": false,
+        "hits": 20,
+        "p50": 528
+      },
+      {
+        "kind": "faceted",
+        "q": "{\"q\":\"software engineer\",\"limit\":20,\"prefix\":false,\"facets\":[\"state\",\"category\",\"employment_type\"]}",
+        "rowsRead": 9124,
+        "total": 470952,
+        "exact": false,
+        "hits": 20,
+        "p50": 1098
+      },
+      {
+        "kind": "faceted",
+        "q": "{\"q\":\"registered nurse\",\"limit\":20,\"prefix\":false,\"facets\":[\"state\",\"category\",\"employment_type\"]}",
+        "rowsRead": 9122,
+        "total": 39573,
+        "exact": false,
+        "hits": 20,
+        "p50": 126
+      },
+      {
+        "kind": "faceted",
+        "q": "{\"q\":\"data scientist\",\"limit\":20,\"prefix\":false,\"facets\":[\"state\",\"category\",\"employment_type\"]}",
+        "rowsRead": 9122,
+        "total": 106344,
+        "exact": false,
+        "hits": 20,
+        "p50": 313
+      },
+      {
+        "kind": "faceted",
+        "q": "{\"q\":\"financial analyst\",\"limit\":20,\"prefix\":false,\"facets\":[\"state\",\"category\",\"employment_type\"]}",
+        "rowsRead": 9122,
+        "total": 66594,
+        "exact": false,
+        "hits": 20,
+        "p50": 228
+      },
+      {
+        "kind": "faceted",
+        "q": "{\"q\":\"mechanical engineer\",\"limit\":20,\"prefix\":false,\"facets\":[\"state\",\"category\",\"employment_type\"]}",
+        "rowsRead": 9121,
+        "total": 25565,
+        "exact": false,
+        "hits": 20,
+        "p50": 267
+      },
+      {
+        "kind": "faceted",
+        "q": "{\"q\":\"product manager\",\"limit\":20,\"prefix\":false,\"facets\":[\"state\",\"category\",\"employment_type\"]}",
+        "rowsRead": 9124,
+        "total": 167788,
+        "exact": false,
+        "hits": 20,
+        "p50": 495
+      },
+      {
+        "kind": "faceted",
+        "q": "{\"q\":\"machine learning engineer\",\"limit\":20,\"prefix\":false,\"facets\":[\"state\",\"category\",\"employment_type\"]}",
+        "rowsRead": 9124,
+        "total": 71852,
+        "exact": false,
+        "hits": 20,
+        "p50": 373
+      },
+      {
+        "kind": "faceted",
+        "q": "{\"q\":\"nurse practitioner icu\",\"limit\":20,\"prefix\":false,\"facets\":[\"state\",\"category\",\"employment_type\"]}",
+        "rowsRead": 9121,
+        "total": 1717,
+        "exact": false,
+        "hits": 20,
+        "p50": 56
+      },
+      {
+        "kind": "faceted",
+        "q": "{\"q\":\"kubernetes aws\",\"limit\":20,\"prefix\":false,\"facets\":[\"state\",\"category\",\"employment_type\"]}",
+        "rowsRead": 9121,
+        "total": 28120,
+        "exact": false,
+        "hits": 20,
+        "p50": 140
+      },
+      {
+        "kind": "faceted",
+        "q": "{\"q\":\"senior backend engineer\",\"limit\":20,\"prefix\":false,\"facets\":[\"state\",\"category\",\"employment_type\"]}",
+        "rowsRead": 9123,
+        "total": 19914,
+        "exact": false,
+        "hits": 20,
+        "p50": 362
+      },
+      {
+        "kind": "typo",
+        "q": "{\"q\":\"sofware enginer\",\"limit\":20,\"prefix\":false}",
+        "rowsRead": 2023,
+        "total": 470952,
+        "exact": false,
+        "hits": 20,
+        "suggestion": "software engineer",
+        "p50": 1037
+      },
+      {
+        "kind": "typo",
+        "q": "{\"q\":\"registred nurse\",\"limit\":20,\"prefix\":false}",
+        "rowsRead": 1629,
+        "total": 39573,
+        "exact": false,
+        "hits": 20,
+        "suggestion": "registered nurse",
+        "p50": 117
+      },
+      {
+        "kind": "typo",
+        "q": "{\"q\":\"kubernets\",\"limit\":20,\"prefix\":false}",
+        "rowsRead": 1634,
+        "total": 151511,
+        "exact": false,
+        "hits": 20,
+        "suggestion": "kubernete",
+        "p50": 271
+      },
+      {
+        "kind": "typo",
+        "q": "{\"q\":\"pharmacsit\",\"limit\":20,\"prefix\":false}",
+        "rowsRead": 1581,
+        "total": 36438,
+        "exact": false,
+        "hits": 20,
+        "suggestion": "pharmacist",
+        "p50": 109
+      },
+      {
+        "kind": "typo",
+        "q": "{\"q\":\"mechanicla engineer\",\"limit\":20,\"prefix\":false}",
+        "rowsRead": 2134,
+        "total": 25565,
+        "exact": false,
+        "hits": 20,
+        "suggestion": "mechanical engineer",
+        "p50": 271
+      },
+      {
+        "kind": "typo",
+        "q": "{\"q\":\"data scietist\",\"limit\":20,\"prefix\":false}",
+        "rowsRead": 2221,
+        "total": 106344,
+        "exact": false,
+        "hits": 20,
+        "suggestion": "data scientist",
+        "p50": 294
+      },
+      {
+        "kind": "typo",
+        "q": "{\"q\":\"finacial analyst\",\"limit\":20,\"prefix\":false}",
+        "rowsRead": 1651,
+        "total": 66594,
+        "exact": false,
+        "hits": 20,
+        "suggestion": "financial analyst",
+        "p50": 242
+      },
+      {
+        "kind": "typo",
+        "q": "{\"q\":\"phisical therapist\",\"limit\":20,\"prefix\":false}",
+        "rowsRead": 1640,
+        "total": 40131,
+        "exact": false,
+        "hits": 20,
+        "suggestion": "physical therapist",
+        "p50": 114
+      },
+      {
+        "kind": "sorted",
+        "q": "{\"q\":\"software engineer\",\"limit\":20,\"prefix\":false,\"sort\":[{\"field\":\"posted_day\",\"dir\":\"desc\"}]}",
+        "rowsRead": 5013,
+        "total": 470952,
+        "exact": false,
+        "hits": 20,
+        "p50": 66
+      },
+      {
+        "kind": "sorted",
+        "q": "{\"q\":\"registered nurse\",\"limit\":20,\"prefix\":false,\"sort\":[{\"field\":\"salary_max\",\"dir\":\"desc\"}]}",
+        "rowsRead": 5013,
+        "total": 39573,
+        "exact": false,
+        "hits": 20,
+        "p50": 18
+      },
+      {
+        "kind": "sorted",
+        "q": "{\"q\":\"data scientist\",\"limit\":20,\"prefix\":false,\"sort\":[{\"field\":\"posted_day\",\"dir\":\"desc\"}]}",
+        "rowsRead": 5013,
+        "total": 106344,
+        "exact": false,
+        "hits": 20,
+        "p50": 37
+      },
+      {
+        "kind": "sorted",
+        "q": "{\"q\":\"financial analyst\",\"limit\":20,\"prefix\":false,\"sort\":[{\"field\":\"salary_max\",\"dir\":\"desc\"}]}",
+        "rowsRead": 5013,
+        "total": 66594,
+        "exact": false,
+        "hits": 20,
+        "p50": 35
+      },
+      {
+        "kind": "sorted",
+        "q": "{\"q\":\"mechanical engineer\",\"limit\":20,\"prefix\":false,\"sort\":[{\"field\":\"posted_day\",\"dir\":\"desc\"}]}",
+        "rowsRead": 5013,
+        "total": 25565,
+        "exact": false,
+        "hits": 20,
+        "p50": 62
+      },
+      {
+        "kind": "sorted",
+        "q": "{\"q\":\"product manager\",\"limit\":20,\"prefix\":false,\"sort\":[{\"field\":\"salary_max\",\"dir\":\"desc\"}]}",
+        "rowsRead": 5013,
+        "total": 167788,
+        "exact": false,
+        "hits": 20,
+        "p50": 49
+      },
+      {
+        "kind": "sorted",
+        "q": "{\"q\":\"machine learning engineer\",\"limit\":20,\"prefix\":false,\"sort\":[{\"field\":\"posted_day\",\"dir\":\"desc\"}]}",
+        "rowsRead": 5014,
+        "total": 71852,
+        "exact": false,
+        "hits": 20,
+        "p50": 57
+      },
+      {
+        "kind": "sorted",
+        "q": "{\"q\":\"nurse practitioner icu\",\"limit\":20,\"prefix\":false,\"sort\":[{\"field\":\"salary_max\",\"dir\":\"desc\"}]}",
+        "rowsRead": 11953,
+        "total": 1717,
+        "exact": false,
+        "hits": 20,
+        "p50": 45
+      },
+      {
+        "kind": "browse",
+        "q": "{\"limit\":20,\"facets\":[\"state\",\"category\",\"employment_type\",\"seniority\"]}",
+        "rowsRead": 146,
+        "total": 2498871,
+        "exact": true,
+        "hits": 20,
+        "p50": 7
+      },
+      {
+        "kind": "browse",
+        "q": "{\"limit\":20,\"filters\":{\"category\":\"Healthcare\"},\"facets\":[\"state\"]}",
+        "rowsRead": 5089,
+        "total": 348663,
+        "exact": false,
+        "hits": 20,
+        "p50": 24
+      },
+      {
+        "kind": "browse",
+        "q": "{\"limit\":20,\"filters\":{\"state\":\"TX\",\"remote\":false},\"sort\":[{\"field\":\"posted_day\",\"dir\":\"desc\"}]}",
+        "rowsRead": 5011,
+        "total": 191060,
+        "exact": false,
+        "hits": 20,
+        "p50": 23
+      }
+    ]
+  }
+}

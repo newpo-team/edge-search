@@ -89,7 +89,7 @@ export interface SqliteIndexOptions<D extends Doc = Doc> {
   window?: number;
   /**
    * Relevance-rank only matches among the most recent `rankWindow` documents (by insertion order). FTS5 scores every
-   * match of a query, so latency grows with the match count (≈ 2 µs per match); a window bounds it for very large
+   * match of a query, so latency grows with the match count (≈ 2–2.5 µs per match); a window bounds it for very large
    * shards at the cost of never ranking older documents for that query. Default: no window (exhaustive).
    */
   rankWindow?: number;

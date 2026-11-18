@@ -1,7 +1,7 @@
 {
   "base": "http://127.0.0.1:8787",
   "layout": "1",
-  "at": "2026-11-18T05:36:27.892Z",
+  "at": "2026-11-18T08:02:25.826Z",
   "stats": {
     "shards": [
       {
@@ -9,8 +9,8 @@
         "version": 175,
         "bytes": 179830784,
         "terms": 6058,
-        "facetsAt": "2026-11-18T05:30:21.723Z",
-        "termsAt": "2026-11-18T05:30:19.934Z"
+        "facetsAt": "2026-11-18T08:02:20.271Z",
+        "termsAt": "2026-11-18T08:02:18.924Z"
       }
     ]
   },
@@ -21,14 +21,14 @@
         "queries": 15,
         "samples": 75,
         "client": {
-          "p50": 67.2,
-          "p95": 226.2,
-          "p99": 467.1
+          "p50": 76.4,
+          "p95": 121.8,
+          "p99": 584.4
         },
         "server": {
-          "p50": 21,
-          "p95": 62,
-          "p99": 73
+          "p50": 28,
+          "p95": 51,
+          "p99": 57
         },
         "rowsRead": {
           "avg": 848,
@@ -39,32 +39,32 @@
         "queries": 10,
         "samples": 50,
         "client": {
-          "p50": 88.9,
-          "p95": 203.4,
-          "p99": 294.4
+          "p50": 83.5,
+          "p95": 182.4,
+          "p99": 801.6
         },
         "server": {
-          "p50": 40,
-          "p95": 92,
-          "p99": 99
+          "p50": 34,
+          "p95": 69,
+          "p99": 97
         },
         "rowsRead": {
-          "avg": 1040,
-          "max": 1041
+          "avg": 1041,
+          "max": 1050
         }
       },
       "filtered": {
         "queries": 10,
         "samples": 50,
         "client": {
-          "p50": 72.6,
-          "p95": 108.1,
-          "p99": 180.6
+          "p50": 92.1,
+          "p95": 258.6,
+          "p99": 639.5
         },
         "server": {
-          "p50": 27,
-          "p95": 51,
-          "p99": 59
+          "p50": 37,
+          "p95": 57,
+          "p99": 61
         },
         "rowsRead": {
           "avg": 999,
@@ -75,14 +75,14 @@
         "queries": 10,
         "samples": 50,
         "client": {
-          "p50": 84.8,
-          "p95": 324.5,
-          "p99": 430.8
+          "p50": 91.6,
+          "p95": 147.4,
+          "p99": 745.5
         },
         "server": {
-          "p50": 38,
-          "p95": 72,
-          "p99": 85
+          "p50": 41,
+          "p95": 67,
+          "p99": 77
         },
         "rowsRead": {
           "avg": 8051,
@@ -93,14 +93,14 @@
         "queries": 8,
         "samples": 40,
         "client": {
-          "p50": 76.6,
-          "p95": 172.5,
-          "p99": 208.9
+          "p50": 75.7,
+          "p95": 182.9,
+          "p99": 200.6
         },
         "server": {
-          "p50": 29,
-          "p95": 73,
-          "p99": 82
+          "p50": 31,
+          "p95": 58,
+          "p99": 58
         },
         "rowsRead": {
           "avg": 1278,
@@ -111,35 +111,35 @@
         "queries": 8,
         "samples": 40,
         "client": {
-          "p50": 83.1,
-          "p95": 191.8,
-          "p99": 323.9
+          "p50": 75.1,
+          "p95": 140.6,
+          "p99": 148.5
         },
         "server": {
-          "p50": 36,
-          "p95": 67,
-          "p99": 83
+          "p50": 27,
+          "p95": 48,
+          "p99": 49
         },
         "rowsRead": {
-          "avg": 23674,
-          "max": 82709
+          "avg": 13962,
+          "max": 30973
         }
       },
       "browse": {
         "queries": 3,
         "samples": 15,
         "client": {
-          "p50": 66.9,
-          "p95": 91.8,
-          "p99": 91.8
+          "p50": 50.1,
+          "p95": 650.7,
+          "p99": 650.7
         },
         "server": {
-          "p50": 21,
-          "p95": 52,
-          "p99": 52
+          "p50": 9,
+          "p95": 43,
+          "p99": 43
         },
         "rowsRead": {
-          "avg": 17587,
+          "avg": 13898,
           "max": 36459
         }
       },
@@ -147,18 +147,18 @@
         "queries": 64,
         "samples": 320,
         "client": {
-          "p50": 75.6,
-          "p95": 203.4,
-          "p99": 346.5
+          "p50": 82.9,
+          "p95": 157.7,
+          "p99": 639.5
         },
         "server": {
-          "p50": 30,
-          "p95": 67,
-          "p99": 91
+          "p50": 32,
+          "p95": 57,
+          "p99": 69
         },
         "rowsRead": {
-          "avg": 5719,
-          "max": 82709
+          "avg": 4332,
+          "max": 36459
         }
       }
     },
@@ -170,7 +170,7 @@
         "total": 20169,
         "exact": false,
         "hits": 20,
-        "p50": 64
+        "p50": 51
       },
       {
         "kind": "keyword",
@@ -179,7 +179,7 @@
         "total": 1600,
         "exact": false,
         "hits": 20,
-        "p50": 31
+        "p50": 13
       },
       {
         "kind": "keyword",
@@ -188,7 +188,7 @@
         "total": 4234,
         "exact": false,
         "hits": 20,
-        "p50": 26
+        "p50": 32
       },
       {
         "kind": "keyword",
@@ -197,7 +197,7 @@
         "total": 2709,
         "exact": false,
         "hits": 20,
-        "p50": 18
+        "p50": 28
       },
       {
         "kind": "keyword",
@@ -206,7 +206,7 @@
         "total": 1136,
         "exact": false,
         "hits": 20,
-        "p50": 20
+        "p50": 38
       },
       {
         "kind": "keyword",
@@ -215,7 +215,7 @@
         "total": 6484,
         "exact": false,
         "hits": 20,
-        "p50": 37
+        "p50": 42
       },
       {
         "kind": "keyword",
@@ -224,7 +224,7 @@
         "total": 2735,
         "exact": false,
         "hits": 20,
-        "p50": 30
+        "p50": 33
       },
       {
         "kind": "keyword",
@@ -233,7 +233,7 @@
         "total": 63,
         "exact": true,
         "hits": 20,
-        "p50": 17
+        "p50": 7
       },
       {
         "kind": "keyword",
@@ -242,7 +242,7 @@
         "total": 1204,
         "exact": false,
         "hits": 20,
-        "p50": 34
+        "p50": 17
       },
       {
         "kind": "keyword",
@@ -251,7 +251,7 @@
         "total": 750,
         "exact": true,
         "hits": 20,
-        "p50": 40
+        "p50": 28
       },
       {
         "kind": "keyword",
@@ -260,7 +260,7 @@
         "total": 83,
         "exact": true,
         "hits": 20,
-        "p50": 17
+        "p50": 15
       },
       {
         "kind": "keyword",
@@ -269,7 +269,7 @@
         "total": 1114,
         "exact": false,
         "hits": 20,
-        "p50": 21
+        "p50": 24
       },
       {
         "kind": "keyword",
@@ -278,7 +278,7 @@
         "total": 1591,
         "exact": false,
         "hits": 20,
-        "p50": 13
+        "p50": 16
       },
       {
         "kind": "keyword",
@@ -287,7 +287,7 @@
         "total": 616,
         "exact": true,
         "hits": 20,
-        "p50": 21
+        "p50": 36
       },
       {
         "kind": "keyword",
@@ -296,7 +296,7 @@
         "total": 124,
         "exact": true,
         "hits": 20,
-        "p50": 16
+        "p50": 29
       },
       {
         "kind": "prefix",
@@ -305,7 +305,7 @@
         "total": 24067,
         "exact": false,
         "hits": 10,
-        "p50": 54
+        "p50": 52
       },
       {
         "kind": "prefix",
@@ -314,7 +314,7 @@
         "total": 1600,
         "exact": false,
         "hits": 10,
-        "p50": 14
+        "p50": 8
       },
       {
         "kind": "prefix",
@@ -323,7 +323,7 @@
         "total": 6430,
         "exact": false,
         "hits": 10,
-        "p50": 40
+        "p50": 39
       },
       {
         "kind": "prefix",
@@ -332,7 +332,7 @@
         "total": 1136,
         "exact": false,
         "hits": 10,
-        "p50": 17
+        "p50": 12
       },
       {
         "kind": "prefix",
@@ -341,7 +341,7 @@
         "total": 19497,
         "exact": false,
         "hits": 10,
-        "p50": 50
+        "p50": 45
       },
       {
         "kind": "prefix",
@@ -350,16 +350,16 @@
         "total": 10954,
         "exact": false,
         "hits": 10,
-        "p50": 37
+        "p50": 43
       },
       {
         "kind": "prefix",
         "q": "{\"q\":\"nurse pr\",\"limit\":10}",
-        "rowsRead": 1041,
+        "rowsRead": 1050,
         "total": 3031,
         "exact": false,
         "hits": 10,
-        "p50": 92
+        "p50": 28
       },
       {
         "kind": "prefix",
@@ -368,7 +368,7 @@
         "total": 6285,
         "exact": false,
         "hits": 10,
-        "p50": 23
+        "p50": 30
       },
       {
         "kind": "prefix",
@@ -377,7 +377,7 @@
         "total": 2814,
         "exact": false,
         "hits": 10,
-        "p50": 27
+        "p50": 28
       },
       {
         "kind": "prefix",
@@ -386,7 +386,7 @@
         "total": 23568,
         "exact": false,
         "hits": 10,
-        "p50": 52
+        "p50": 57
       },
       {
         "kind": "filtered",
@@ -395,7 +395,7 @@
         "total": 5044,
         "exact": false,
         "hits": 20,
-        "p50": 41
+        "p50": 45
       },
       {
         "kind": "filtered",
@@ -404,7 +404,7 @@
         "total": 328,
         "exact": true,
         "hits": 20,
-        "p50": 17
+        "p50": 23
       },
       {
         "kind": "filtered",
@@ -413,7 +413,7 @@
         "total": 599,
         "exact": true,
         "hits": 20,
-        "p50": 40
+        "p50": 44
       },
       {
         "kind": "filtered",
@@ -422,7 +422,7 @@
         "total": 1854,
         "exact": false,
         "hits": 20,
-        "p50": 23
+        "p50": 34
       },
       {
         "kind": "filtered",
@@ -431,7 +431,7 @@
         "total": 98,
         "exact": true,
         "hits": 20,
-        "p50": 34
+        "p50": 33
       },
       {
         "kind": "filtered",
@@ -440,7 +440,7 @@
         "total": 1630,
         "exact": false,
         "hits": 20,
-        "p50": 31
+        "p50": 42
       },
       {
         "kind": "filtered",
@@ -449,7 +449,7 @@
         "total": 491,
         "exact": true,
         "hits": 20,
-        "p50": 23
+        "p50": 38
       },
       {
         "kind": "filtered",
@@ -458,7 +458,7 @@
         "total": 4,
         "exact": true,
         "hits": 4,
-        "p50": 20
+        "p50": 35
       },
       {
         "kind": "filtered",
@@ -467,7 +467,7 @@
         "total": 1026,
         "exact": false,
         "hits": 20,
-        "p50": 17
+        "p50": 37
       },
       {
         "kind": "filtered",
@@ -476,7 +476,7 @@
         "total": 356,
         "exact": true,
         "hits": 20,
-        "p50": 47
+        "p50": 54
       },
       {
         "kind": "faceted",
@@ -485,7 +485,7 @@
         "total": 20169,
         "exact": false,
         "hits": 20,
-        "p50": 71
+        "p50": 63
       },
       {
         "kind": "faceted",
@@ -494,7 +494,7 @@
         "total": 1600,
         "exact": false,
         "hits": 20,
-        "p50": 24
+        "p50": 19
       },
       {
         "kind": "faceted",
@@ -503,7 +503,7 @@
         "total": 4234,
         "exact": false,
         "hits": 20,
-        "p50": 55
+        "p50": 39
       },
       {
         "kind": "faceted",
@@ -512,7 +512,7 @@
         "total": 2709,
         "exact": false,
         "hits": 20,
-        "p50": 35
+        "p50": 42
       },
       {
         "kind": "faceted",
@@ -521,7 +521,7 @@
         "total": 1136,
         "exact": false,
         "hits": 20,
-        "p50": 31
+        "p50": 36
       },
       {
         "kind": "faceted",
@@ -539,7 +539,7 @@
         "total": 2735,
         "exact": false,
         "hits": 20,
-        "p50": 45
+        "p50": 41
       },
       {
         "kind": "faceted",
@@ -548,7 +548,7 @@
         "total": 63,
         "exact": true,
         "hits": 20,
-        "p50": 10
+        "p50": 18
       },
       {
         "kind": "faceted",
@@ -557,7 +557,7 @@
         "total": 1204,
         "exact": false,
         "hits": 20,
-        "p50": 22
+        "p50": 43
       },
       {
         "kind": "faceted",
@@ -566,7 +566,7 @@
         "total": 750,
         "exact": true,
         "hits": 20,
-        "p50": 38
+        "p50": 41
       },
       {
         "kind": "typo",
@@ -576,7 +576,7 @@
         "exact": false,
         "hits": 20,
         "suggestion": "software engineer",
-        "p50": 61
+        "p50": 54
       },
       {
         "kind": "typo",
@@ -586,7 +586,7 @@
         "exact": false,
         "hits": 20,
         "suggestion": "registered nurse",
-        "p50": 22
+        "p50": 19
       },
       {
         "kind": "typo",
@@ -596,7 +596,7 @@
         "exact": false,
         "hits": 20,
         "suggestion": "kubernete",
-        "p50": 38
+        "p50": 39
       },
       {
         "kind": "typo",
@@ -606,7 +606,7 @@
         "exact": false,
         "hits": 20,
         "suggestion": "pharmacist",
-        "p50": 16
+        "p50": 23
       },
       {
         "kind": "typo",
@@ -616,7 +616,7 @@
         "exact": false,
         "hits": 20,
         "suggestion": "mechanical engineer",
-        "p50": 30
+        "p50": 31
       },
       {
         "kind": "typo",
@@ -626,7 +626,7 @@
         "exact": false,
         "hits": 20,
         "suggestion": "data scientist",
-        "p50": 27
+        "p50": 41
       },
       {
         "kind": "typo",
@@ -636,7 +636,7 @@
         "exact": false,
         "hits": 20,
         "suggestion": "financial analyst",
-        "p50": 43
+        "p50": 17
       },
       {
         "kind": "typo",
@@ -646,16 +646,16 @@
         "exact": false,
         "hits": 20,
         "suggestion": "physical therapist",
-        "p50": 27
+        "p50": 28
       },
       {
         "kind": "sorted",
         "q": "{\"q\":\"software engineer\",\"limit\":20,\"prefix\":false,\"sort\":[{\"field\":\"posted_day\",\"dir\":\"desc\"}]}",
-        "rowsRead": 82709,
+        "rowsRead": 5013,
         "total": 20169,
         "exact": false,
         "hits": 20,
-        "p50": 62
+        "p50": 24
       },
       {
         "kind": "sorted",
@@ -664,7 +664,7 @@
         "total": 1600,
         "exact": false,
         "hits": 20,
-        "p50": 27
+        "p50": 23
       },
       {
         "kind": "sorted",
@@ -673,7 +673,7 @@
         "total": 4234,
         "exact": false,
         "hits": 20,
-        "p50": 46
+        "p50": 37
       },
       {
         "kind": "sorted",
@@ -682,7 +682,7 @@
         "total": 2709,
         "exact": false,
         "hits": 20,
-        "p50": 39
+        "p50": 36
       },
       {
         "kind": "sorted",
@@ -691,7 +691,7 @@
         "total": 1136,
         "exact": false,
         "hits": 20,
-        "p50": 19
+        "p50": 24
       },
       {
         "kind": "sorted",
@@ -700,7 +700,7 @@
         "total": 6484,
         "exact": false,
         "hits": 20,
-        "p50": 36
+        "p50": 32
       },
       {
         "kind": "sorted",
@@ -709,7 +709,7 @@
         "total": 2735,
         "exact": false,
         "hits": 20,
-        "p50": 40
+        "p50": 34
       },
       {
         "kind": "sorted",
@@ -718,16 +718,16 @@
         "total": 63,
         "exact": true,
         "hits": 20,
-        "p50": 24
+        "p50": 4
       },
       {
         "kind": "browse",
         "q": "{\"limit\":20,\"facets\":[\"state\",\"category\",\"employment_type\",\"seniority\"]}",
-        "rowsRead": 11213,
+        "rowsRead": 146,
         "total": 100000,
         "exact": true,
         "hits": 20,
-        "p50": 17
+        "p50": 3
       },
       {
         "kind": "browse",
@@ -736,7 +736,7 @@
         "total": 13667,
         "exact": false,
         "hits": 20,
-        "p50": 20
+        "p50": 9
       },
       {
         "kind": "browse",
@@ -745,7 +745,7 @@
         "total": 7799,
         "exact": false,
         "hits": 20,
-        "p50": 35
+        "p50": 30
       }
     ]
   }
