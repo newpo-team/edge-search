@@ -15,13 +15,13 @@ query runs in your Worker, and an idle index costs only storage.
   ingestion through Queues, R2 exports/backups and a maintenance cron.
 - TypeScript, strict types, zero runtime dependencies, MIT.
 
-| Package                                              | What                                                                           |
-| ---------------------------------------------------- | ------------------------------------------------------------------------------ |
-| [`@edge-search/core`](packages/core)                 | API types, analyzer, query parser, filters, highlighting, cursors, contract tests |
-| [`@edge-search/memory`](packages/backend-memory)     | in-memory index with versioned gzip snapshots in R2 (≤ ~50k docs)              |
-| [`@edge-search/sqlite`](packages/backend-sqlite)     | FTS5 on D1 / Durable Object SQLite / node:sqlite (millions per shard)          |
-| [`@edge-search/sharded`](packages/backend-sharded)   | scatter-gather over N shards                                                   |
-| [`@edge-search/worker`](packages/worker)             | the deployable search Worker                                                   |
+| Package                                            | What                                                                              |
+| -------------------------------------------------- | --------------------------------------------------------------------------------- |
+| [`@edge-search/core`](packages/core)               | API types, analyzer, query parser, filters, highlighting, cursors, contract tests |
+| [`@edge-search/memory`](packages/backend-memory)   | in-memory index with versioned gzip snapshots in R2 (≤ ~50k docs)                 |
+| [`@edge-search/sqlite`](packages/backend-sqlite)   | FTS5 on D1 / Durable Object SQLite / node:sqlite (millions per shard)             |
+| [`@edge-search/sharded`](packages/backend-sharded) | scatter-gather over N shards                                                      |
+| [`@edge-search/worker`](packages/worker)           | the deployable search Worker                                                      |
 
 ## Quick start
 
@@ -74,7 +74,11 @@ Small catalog? Use the memory backend and keep a snapshot in R2:
 
 ```ts
 import { openMemoryIndex } from '@edge-search/memory';
-const index = await openMemoryIndex({ version, store: env.BUCKET, load: loadAllDocs, waitUntil: (p) => ctx.waitUntil(p) }, 'catalog', schema);
+const index = await openMemoryIndex(
+  { version, store: env.BUCKET, load: loadAllDocs, waitUntil: (p) => ctx.waitUntil(p) },
+  'catalog',
+  schema,
+);
 ```
 
 A whole search service instead? Deploy [`@edge-search/worker`](docs/worker.md) and call it over a service binding:
@@ -84,12 +88,12 @@ More in [examples/](examples).
 
 ## Which backend?
 
-| Documents                      | Backend                                     | Typical latency (server)    | Cost driver                         |
-| ------------------------------ | ------------------------------------------- | --------------------------- | ----------------------------------- |
-| up to ~50k short docs          | `memory` (snapshot in R2)                   | ~1 ms after load            | none per query                      |
-| up to ~1–3M per database       | `sqlite` on D1 or a Durable Object          | tens of ms; broad queries more | rows read (≈ 1–10k per query)     |
-| 3M – 100M                      | `sharded` over N sqlite shards              | slowest shard               | rows read × N                       |
-| 100M+, cold archives           | `segments` in R2 (design only)              | —                           | R2 reads                            |
+| Documents                                                              | Backend                            | Typical latency (server)       | Cost driver                   |
+| ---------------------------------------------------------------------- | ---------------------------------- | ------------------------------ | ----------------------------- |
+| snapshot ≤ ~5 MB gzipped (≈ 50k short listings, ≈ 10–20k job postings) | `memory` (snapshot in R2)          | 1–10 ms after load             | none per query                |
+| up to ~1–3M per database                                               | `sqlite` on D1 or a Durable Object | tens of ms; broad queries more | rows read (≈ 1–10k per query) |
+| 3M – 100M                                                              | `sharded` over N sqlite shards     | slowest shard                  | rows read × N                 |
+| 100M+, cold archives                                                   | `segments` in R2 (design only)     | —                              | R2 reads                      |
 
 See the [scaling guide](docs/scaling.md) and [cost guide](docs/costs.md).
 

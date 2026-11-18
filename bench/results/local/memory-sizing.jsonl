@@ -1,0 +1,3 @@
+{"docs":10000,"buildMs":594,"snapshotMB":2.5,"loadMs":234,"heapMB":104,"queryP50":"1.9","queryP95":"12.0","queryMax":"21.4"}
+{"docs":25000,"buildMs":1589,"snapshotMB":6.6,"loadMs":648,"heapMB":237,"queryP50":"6.0","queryP95":"25.0","queryMax":"77.5"}
+{"docs":50000,"buildMs":3028,"snapshotMB":13.5,"loadMs":1133,"heapMB":494,"queryP50":"9.1","queryP95":"36.2","queryMax":"50.4"}

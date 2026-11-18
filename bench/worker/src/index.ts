@@ -5,6 +5,7 @@
  *
  *   POST /load?layout=4&start=0&count=20000     → { count, rowsWritten, rowsRead, ms }
  *   POST /search?layout=4  {SearchRequest}       → SearchResponse + { server: { ms } }
+ *   POST /remove?layout=4&start=0&count=1000     → { count, rowsWritten, rowsRead, ms }
  *   POST /maintain?layout=4                      → refreshTerms + refreshStats per shard
  *   GET  /stats?layout=4                         → per-shard stats (docs, bytes)
  */
@@ -64,6 +65,14 @@ export default {
         const seed = Number(url.searchParams.get('seed') ?? 1);
         const { ix } = index(env, layout);
         const r = await ix.upsert(jobs({ seed, start, count }) as Iterable<Doc>);
+        return Response.json({ ...r, ms: Date.now() - t0 });
+      }
+      if (url.pathname === '/remove' && req.method === 'POST') {
+        const start = Number(url.searchParams.get('start') ?? 0);
+        const count = Math.min(50_000, Number(url.searchParams.get('count') ?? 1000));
+        const seed = Number(url.searchParams.get('seed') ?? 1);
+        const { ix } = index(env, layout);
+        const r = await ix.remove(Array.from({ length: count }, (_, i) => `j${seed}-${start + i}`));
         return Response.json({ ...r, ms: Date.now() - t0 });
       }
       if (url.pathname === '/search' && req.method === 'POST') {
