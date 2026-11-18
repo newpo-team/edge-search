@@ -5,6 +5,7 @@
  */
 import { SearchError } from './errors.js';
 import { hash53 } from './hash.js';
+import { resolveRanking } from './ranking.js';
 import { createAnalyzer, type Analyzer } from './text.js';
 import type { Doc, SearchSchema } from './types.js';
 
@@ -57,6 +58,18 @@ export function resolveSchema<D extends Doc>(schema: SearchSchema<D>): ResolvedS
   const facets = list('facets');
   const sortable = list('sortable');
   const stored = schema.stored ? [...new Set([schema.id, ...list('stored')])] : null;
+  if (schema.geo !== undefined) {
+    const g = schema.geo;
+    if (
+      !g ||
+      typeof g.lat !== 'string' ||
+      typeof g.lng !== 'string' ||
+      !NAME_RE.test(g.lat) ||
+      !NAME_RE.test(g.lng) ||
+      g.lat === g.lng
+    )
+      bad('schema.geo needs two distinct field names: { lat, lng }');
+  }
   const analyzer = createAnalyzer(schema.text);
   const fingerprint = hash53(
     JSON.stringify({
@@ -64,10 +77,11 @@ export function resolveSchema<D extends Doc>(schema: SearchSchema<D>): ResolvedS
       fields: fields.map(([n]) => n),
       filterable: [...filterable].sort(),
       sortable: [...sortable].sort(),
+      geo: schema.geo ?? null,
       text: { ...analyzer.options, synonyms: undefined },
     }),
   ).toString(36);
-  return {
+  const resolved: ResolvedSchema<D> = {
     source: schema as unknown as SearchSchema,
     id: schema.id,
     textFields: fields.map(([n]) => n),
@@ -79,6 +93,13 @@ export function resolveSchema<D extends Doc>(schema: SearchSchema<D>): ResolvedS
     analyzer,
     fingerprint,
   };
+  // Validate default ranking now: a bad schema should fail at startup, not on the first query.
+  try {
+    resolveRanking(resolved, {});
+  } catch (e) {
+    bad(`schema.ranking: ${(e as Error).message}`);
+  }
+  return resolved;
 }
 
 /** The id of a document as a string; throws on a missing id. */

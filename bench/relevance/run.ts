@@ -1,5 +1,6 @@
 /** `pnpm relevance` — prints the relevance table and writes bench/results/relevance.json. */
 import { writeFile } from 'node:fs/promises';
+import { evaluateBoosts } from './boosts.ts';
 import { backends, evaluate } from './evaluate.ts';
 
 const reports = [];
@@ -10,4 +11,15 @@ console.log('\nweakest queries:');
 for (const r of reports)
   for (const q of r.perQuery.filter((x) => x.ndcg10 < 0.8))
     console.log(`  ${r.backend.padEnd(18)} ${q.ndcg10}  ${q.q}  (${q.note}) → ${q.top.join(', ')}`);
-await writeFile(new URL('../results/relevance.json', import.meta.url), JSON.stringify(reports, null, 2));
+const boostReports = await evaluateBoosts();
+console.log(
+  '\n| backend | main set NDCG@10 plain → boosted | intent set NDCG@10 plain → boosted | geo precision / recall |\n|---|---|---|---|',
+);
+for (const b of boostReports)
+  console.log(
+    `| ${b.backend} | ${b.mainPlain} → ${b.mainBoosted} | ${b.intentPlain} → ${b.intentBoosted} | ${b.geoPrecision} / ${b.geoRecall} |`,
+  );
+await writeFile(
+  new URL('../results/relevance.json', import.meta.url),
+  JSON.stringify({ reports, boosts: boostReports }, null, 2),
+);

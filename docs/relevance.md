@@ -37,3 +37,22 @@ Notes:
   come from ties being broken by shard.
 - A 60-document set is a regression guard and a sanity check, not a substitute for judging your own queries on your
   own data: log real queries, label the top 10 of a sample, and extend `corpus.ts` / `judgments`.
+
+## Boosts and geo
+
+`bench/relevance/boosts.ts` adds three checks (run by `pnpm relevance` and guarded in CI):
+
+| Backend             | Main set NDCG@10, plain → mild boosts¹ | Intent set NDCG@10, plain → boosts² | Geo precision / recall³ |
+| ------------------- | -------------------------------------- | ----------------------------------- | ----------------------- |
+| memory              | 0.918 → 0.924                          | 0.927 → 1.000                       | 1 / 1                   |
+| sqlite              | 0.931 → 0.917                          | 0.927 → 0.965                       | 1 / 1                   |
+| sharded, 3 × sqlite | 0.935 → 0.907                          | 0.797 → 0.828                       | 1 / 1                   |
+
+¹ The 60-posting judged set, whose judges ignored dates; postings get deterministic dates and sponsor scores and the
+boosts are recency (`weight` 0.3, `scale` 14 days) + sponsor score (`factor` 0.15, `max` 0.45). The guard allows at
+most −0.05. ² 24 near-identical postings where the searcher wants fresh postings from sponsoring employers (grade 3 =
+both, 2 = one, 1 = neither) — plain BM25 cannot separate them. ³ "nurse" within 60 km of Houston vs the true in-radius
+set.
+
+On the 3-shard configuration the intent set has ~9 documents per shard, so per-shard BM25 statistics differ more than
+the mild boosts; at real shard sizes statistics converge (see sharding.md).

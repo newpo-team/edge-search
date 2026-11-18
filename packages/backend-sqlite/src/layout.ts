@@ -39,7 +39,11 @@ const NAME_RE = /^[A-Za-z][A-Za-z0-9_]{0,40}$/;
 
 export function layout(name: string, s: ResolvedSchema, indexSortable: boolean | readonly string[]): Layout {
   if (!NAME_RE.test(name)) throw new Error(`index name must match ${String(NAME_RE)} (it prefixes table names)`);
-  const sortCols = new Map([...s.sortable].map((f) => [f, `s_${hash53(f).toString(36)}`] as const));
+  // Numeric columns: sortable fields plus the geo point (columns for range / distance conditions, not indexed).
+  const geo = s.source.geo ? [s.source.geo.lat, s.source.geo.lng] : [];
+  const sortCols = new Map(
+    [...new Set([...s.sortable, ...geo])].map((f) => [f, `s_${hash53(f).toString(36)}`] as const),
+  );
   const indexed = new Set(
     indexSortable === true
       ? [...s.sortable]

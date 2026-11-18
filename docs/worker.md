@@ -45,20 +45,20 @@ Common options: `public` (search without a key), `cacheTtl` (cache GET searches 
 All responses are JSON. Errors: `{"error": {"code", "message"}}` (400 validation, 401 no/invalid key, 403 search key
 on a write, 404 unknown index/route, 409 schema mismatch, 413 too large, 502 storage).
 
-| Method & path                             | Key           | Body / query                                                                                                                                   |
-| ----------------------------------------- | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /health`                             | —             |                                                                                                                                                |
-| `GET /v1/indexes`                         | search        | lists indexes and schemas                                                                                                                      |
-| `GET /v1/indexes/:name/search`            | search/public | `q, limit, page, cursor, sort=field:desc,f2, facets=a,b, facetLimit, filters=<JSON>, fields=a,b, fuzzy, prefix, highlight, matches, timeoutMs` |
-| `POST /v1/indexes/:name/search`           | search/public | a `SearchRequest`                                                                                                                              |
-| `GET /v1/indexes/:name/documents/:id`     | search        |                                                                                                                                                |
-| `POST /v1/indexes/:name/documents`        | admin         | JSON array or NDJSON (`content-type: application/x-ndjson`), ≤ 50 MB                                                                           |
-| `POST /v1/indexes/:name/documents/delete` | admin         | `{"ids": [...]}`                                                                                                                               |
-| `GET /v1/indexes/:name/stats`             | admin         | per-shard documents, bytes, data version                                                                                                       |
-| `POST /v1/indexes/:name/maintenance`      | admin         | `{"terms": true, "facets": true}` (default both)                                                                                               |
-| `POST /v1/indexes/:name/ingest`           | admin         | `{"prefix": "staging/"}` or `{"keys": [...]}`                                                                                                  |
-| `POST /v1/indexes/:name/export`           | admin         | `{"prefix"?: "backups/jobs/2026-11-18"}`                                                                                                       |
-| `POST /v1/indexes/:name/snapshot`         | admin         | memory indexes: rebuild from `source`, bump the version                                                                                        |
+| Method & path                             | Key           | Body / query                                                                                                                                                                              |
+| ----------------------------------------- | ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /health`                             | —             |                                                                                                                                                                                           |
+| `GET /v1/indexes`                         | search        | lists indexes and schemas                                                                                                                                                                 |
+| `GET /v1/indexes/:name/search`            | search/public | `q, limit, page, cursor, sort=field:desc,f2, facets=a,b, facetLimit, filters=<JSON>, fields=a,b, fuzzy, prefix, highlight, matches, timeoutMs, near=lat,lng,km (sort=_distance), boost=0` |
+| `POST /v1/indexes/:name/search`           | search/public | a `SearchRequest`                                                                                                                                                                         |
+| `GET /v1/indexes/:name/documents/:id`     | search        |                                                                                                                                                                                           |
+| `POST /v1/indexes/:name/documents`        | admin         | JSON array or NDJSON (`content-type: application/x-ndjson`), ≤ 50 MB                                                                                                                      |
+| `POST /v1/indexes/:name/documents/delete` | admin         | `{"ids": [...]}`                                                                                                                                                                          |
+| `GET /v1/indexes/:name/stats`             | admin         | per-shard documents, bytes, data version                                                                                                                                                  |
+| `POST /v1/indexes/:name/maintenance`      | admin         | `{"terms": true, "facets": true}` (default both)                                                                                                                                          |
+| `POST /v1/indexes/:name/ingest`           | admin         | `{"prefix": "staging/"}` or `{"keys": [...]}`                                                                                                                                             |
+| `POST /v1/indexes/:name/export`           | admin         | `{"prefix"?: "backups/jobs/2026-11-18"}`                                                                                                                                                  |
+| `POST /v1/indexes/:name/snapshot`         | admin         | memory indexes: rebuild from `source`, bump the version                                                                                                                                   |
 
 Auth: `Authorization: Bearer <key>`. Keys are compared in constant time (SHA-256 digests). CORS for browser search
 is opt-in via `corsOrigins`.

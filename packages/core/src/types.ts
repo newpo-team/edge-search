@@ -58,6 +58,67 @@ export interface SearchSchema<D extends Doc = Doc> {
   stored?: readonly string[];
   /** Tokenizer options. Changing them requires a reindex. */
   text?: TextOptions;
+  /**
+   * Point location of a document for `near` filters and distance sorting: names of two numeric fields holding the
+   * latitude and longitude in degrees. Documents without both are never "near" anything.
+   */
+  geo?: { lat: string; lng: string };
+  /** Default ranking boosts for text queries (a request's `boost` overrides them; `boost: false` turns them off). */
+  ranking?: RankingOptions;
+}
+
+/**
+ * Boosts multiply the BM25 score of a text query: `score × recency × Π numeric`. Boost fields must be `sortable`.
+ * Backends that rank inside the index (sqlite) apply them to the top `depth` BM25 candidates per shard.
+ */
+export interface RankingOptions {
+  /** Favour recent documents: a decay curve on a numeric date field (epoch ms, s or days — your choice of unit). */
+  recency?: RecencyBoost;
+  /** Favour documents with a larger numeric value (popularity, sponsorship strength, …). */
+  numeric?: readonly NumericBoost[];
+  /** Candidates re-scored per shard (default 200; at least the requested page end). */
+  depth?: number;
+}
+
+export interface RecencyBoost {
+  /** Numeric sortable field holding the date (e.g. `posted_day` in days, `updated_at` in ms). */
+  field: string;
+  /** "Now" in the field's unit. Default: the current time in `unit`. */
+  origin?: number;
+  /** Unit of the field when `origin` is omitted: `'ms'` (default), `'s'` or `'days'` (since 1970-01-01). */
+  unit?: 'ms' | 's' | 'days';
+  /** Age (in the field's unit) at which the decay reaches `decay`. Required. */
+  scale: number;
+  /** Age that counts as fresh (no decay), default 0. */
+  offset?: number;
+  /** Decay value at `offset + scale` (0 < decay < 1, default 0.5). */
+  decay?: number;
+  /** Curve: `'exp'` (default), `'gauss'` or `'linear'`. */
+  curve?: 'exp' | 'gauss' | 'linear';
+  /**
+   * How much recency can change the score: the multiplier is `1 − weight + weight × decay(age)`, so the oldest
+   * documents keep `1 − weight` of their score. 0…1, default 0.5.
+   */
+  weight?: number;
+}
+
+export interface NumericBoost {
+  /** Numeric sortable field. Missing / non-numeric values count as 0. */
+  field: string;
+  /** Multiplier: `1 + min(max, factor × modifier(value))`. Default factor 1. */
+  factor?: number;
+  /** Applied to the value first: `'none'` (default), `'log1p'` or `'sqrt'`. Negative values count as 0. */
+  modifier?: 'none' | 'log1p' | 'sqrt';
+  /** Cap on the added boost (default 1, i.e. at most ×2). */
+  max?: number;
+}
+
+/** A radius filter around a point. */
+export interface NearFilter {
+  lat: number;
+  lng: number;
+  /** Radius in kilometres (> 0). */
+  radiusKm: number;
 }
 
 /** A filter condition on one field. */
@@ -139,6 +200,10 @@ export interface SearchRequest {
   timeoutMs?: number;
   /** Attach a resume cursor to every hit (`hit.cursor`). Used by the sharded backend to page each shard exactly. */
   hitCursors?: boolean;
+  /** Override the schema's ranking boosts for this text query (`false` = plain BM25). */
+  boost?: RankingOptions | false;
+  /** Only documents within `radiusKm` of a point (needs `schema.geo`). Sort by distance with `sort: [{ field: '_distance' }]`. */
+  near?: NearFilter;
 }
 
 export interface SearchHit<D extends Doc = Doc> {
@@ -155,6 +220,8 @@ export interface SearchHit<D extends Doc = Doc> {
   sort?: Array<number | string | null>;
   /** Cursor resuming right after this hit (only with `hitCursors`). */
   cursor?: string;
+  /** Distance from `near` in kilometres (when the request had `near`). */
+  distanceKm?: number;
 }
 
 export interface ShardStatus {

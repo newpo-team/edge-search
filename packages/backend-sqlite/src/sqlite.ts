@@ -25,6 +25,17 @@ import {
   docId,
   encodeCursor,
   makeMatcher,
+  boostMultiplier,
+  checkNear,
+  coverCells,
+  DISTANCE,
+  distance2Sql,
+  distanceKm,
+  geoCells,
+  pointOf,
+  resolveRanking,
+  type NearFilter,
+  type ResolvedRanking,
   normalize,
   surfaceForm,
   ms,
@@ -223,6 +234,7 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
       fields: s.textFields,
       filterable: [...s.filterable].sort(),
       sortable: [...s.sortable].sort(),
+      geo: s.source.geo ?? null,
       text: s.analyzer.options,
     };
   }
@@ -236,6 +248,7 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
     const needsReindex =
       !same(before.fields, now_.fields) ||
       !same(before.filterable, now_.filterable) ||
+      !same(before.geo ?? null, now_.geo) ||
       !same({ ...before.text, synonyms: undefined }, { ...now_.text, synonyms: undefined });
     // New sortable fields: add the column and backfill it from the stored body (rows written ≈ documents).
     const stmts: SqlStatement[] = [];
@@ -312,6 +325,8 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
     const text = s.textFields.map((f) => s.analyzer.terms(textOf(d[f])).join(' '));
     const kw = [ALL_TOKEN];
     for (const f of this.keywordFields) for (const v of new Set(valuesOf(d[f]))) kw.push(kwToken(f, v));
+    const pt = pointOf(s, d);
+    if (pt) for (const c of geoCells(pt[0], pt[1])) kw.push(kwToken(GEO_FIELD, c));
     return { text, kw: kw.join(' ') };
   }
 
@@ -539,7 +554,9 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
     await this.ready();
     const s = this.resolved;
     const filters = normalizeFilters(s, req.filters);
-    const sort = checkSort(s, req.sort);
+    const near = checkNear(s, req.near);
+    const sort = checkSort(s, req.sort, near);
+    const ranking = resolveRanking(s, req);
     const facetFields = checkFacets(s, req.facets);
     const { limit, page, offset } = paging(req);
     const parsed = parseQuery(req.q, s.analyzer, { prefix: req.prefix });
@@ -568,6 +585,8 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
       after,
       req,
       mode: after?.o ? 'or' : 'and',
+      near,
+      ranking: ranking && parsed.include.length && !sort.length ? ranking : null,
     };
 
     let plan = this.plan(ctx, exp);
@@ -608,7 +627,14 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
       const hit: SearchHit<D> = { id: String(row.id), score: row.score };
       const shown = project(storedPart(s, body), req.fields);
       if (shown) hit.doc = shown;
-      if (sort.length) hit.sort = row.sort ?? [];
+      if (sort.length)
+        hit.sort = (row.sort ?? []).map((v, i) =>
+          sort[i]!.field === DISTANCE && typeof v === 'number' ? Math.round(Math.sqrt(v) * 1000) / 1000 : v,
+        );
+      if (near) {
+        const pt = pointOf(s, body);
+        if (pt) hit.distanceKm = Math.round(distanceKm(near, pt[0], pt[1]) * 1000) / 1000;
+      }
       if (req.hitCursors) hit.cursor = encodeCursor(key, ctx.mode === 'or' ? { ...row.cursor, o: 1 } : row.cursor);
       Object.assign(hit, annotate(body, s.textFields, s.analyzer, matcher, req));
       return hit;
@@ -787,6 +813,11 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
       if (f.op === 'not') negative.push(`kw : (${toks.join(' OR ')})`);
       else positive.push(`kw : (${toks.join(f.op === 'any' ? ' OR ' : ' AND ')})`);
     }
+    if (ctx.near) {
+      // Index-friendly pre-filter: the geohash cells covering the radius (exact distance checked on columns).
+      const cells = coverCells(ctx.near);
+      if (cells) positive.push(`kw : (${cells.map((c) => ftsQuote(kwToken(GEO_FIELD, c))).join(' OR ')})`);
+    }
     for (const t of ctx.parsed.exclude) negative.push(`${cols} : ${ftsQuote(t.terms.join(' '))}`);
     if (!positive.length && !negative.length) return null;
     if (!positive.length) positive.push(`kw : ${ALL_TOKEN}`);
@@ -795,9 +826,16 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
     return e;
   }
 
-  private rangeSql(filters: readonly NormalizedFilter[], alias: string, params: unknown[]): string {
+  /** Column-level conditions: range filters and the `near` radius (equirectangular distance, literals inlined). */
+  private rangeSql(ctx: QueryCtx, alias: string, params: unknown[]): string {
     const parts: string[] = [];
-    for (const f of filters as RangeFilter[]) {
+    if (ctx.near) {
+      const g = this.resolved.source.geo!;
+      const lat = `${alias}.${this.layout.sortCols.get(g.lat)!}`;
+      const lng = `${alias}.${this.layout.sortCols.get(g.lng)!}`;
+      parts.push(`${distance2Sql(ctx.near, lat, lng)} <= ${ctx.near.radiusKm * ctx.near.radiusKm}`);
+    }
+    for (const f of ctx.filters as RangeFilter[]) {
       if (f.op !== 'range') continue;
       const c = `${alias}.${this.layout.sortCols.get(f.field)!}`;
       for (const [k, op] of [
@@ -823,7 +861,7 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
     const l = this.layout;
     const W = this.opts.window;
     const m = this.matchExpr(ctx, exp);
-    const hasRange = ctx.filters.some((f) => f.op === 'range');
+    const hasRange = ctx.filters.some((f) => f.op === 'range') || !!ctx.near;
     const hasText = exp.alts.length > 0;
     const stmts: SqlStatement[] = [];
 
@@ -834,7 +872,7 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
     const wp: unknown[] = [];
     let windowSql: string;
     if (m) {
-      const rs = hasRange ? this.rangeSql(ctx.filters, 'd', wp) : '';
+      const rs = hasRange ? this.rangeSql(ctx, 'd', wp) : '';
       windowSql = hasRange
         ? `SELECT f.rowid AS rid FROM ${l.fts} f CROSS JOIN ${l.docs} d ON d.rid = f.rowid WHERE ${l.fts} MATCH ? AND ${rs} ORDER BY f.rowid DESC LIMIT ?`
         : `SELECT f.rowid AS rid FROM ${l.fts} f WHERE ${l.fts} MATCH ? ORDER BY f.rowid DESC LIMIT ?`;
@@ -842,7 +880,7 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
       else wp.push(m);
       wp.push(W + 1);
     } else {
-      const rs = this.rangeSql(ctx.filters, 'd', wp);
+      const rs = this.rangeSql(ctx, 'd', wp);
       windowSql = `SELECT d.rid AS rid FROM ${l.docs} d ${rs ? `WHERE ${rs}` : ''} ORDER BY d.rid DESC LIMIT ?`;
       wp.push(W + 1);
     }
@@ -884,10 +922,10 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
     const bodyCols = `d.id AS id, d.body AS body`;
     if (ctx.sort.length) {
       kind = 'sort';
-      const sortCols = ctx.sort.map((k) => `d.${l.sortCols.get(k.field)!}`);
+      const sortCols = ctx.sort.map((k) => this.sortExpr(ctx, k.field));
       const sel = sortCols.map((c, i) => `${c} AS s${i}`).join(', ');
-      const cur = ctx.after ? this.sortCursorSql(ctx.sort, ctx.after, hp) : '';
-      const order = this.sortOrder(ctx.sort);
+      const cur = ctx.after ? this.sortCursorSql(ctx, ctx.sort, ctx.after, hp) : '';
+      const order = this.sortOrder(ctx, ctx.sort);
       if (m) {
         // Narrow plan: sort the window (exact when the window holds every match; checked when reading).
         const ip: unknown[] = [...wp];
@@ -896,7 +934,7 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
         hp.unshift(...ip);
       } else {
         const rp: unknown[] = [];
-        const rs = this.rangeSql(ctx.filters, 'd', rp);
+        const rs = this.rangeSql(ctx, 'd', rp);
         const where = [rs, cur].filter(Boolean).join(' AND ');
         hitsSql = `SELECT d.rid AS rid, ${bodyCols}, ${sel} FROM ${l.docs} d ${where ? `WHERE ${where}` : ''} ORDER BY ${order} LIMIT ? OFFSET ?`;
         hp.unshift(...rp);
@@ -905,23 +943,27 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
     } else if (hasText) {
       kind = 'rank';
       const rp: unknown[] = [];
-      const rs = hasRange ? this.rangeSql(ctx.filters, 'd2', rp) : '';
-      const cur = ctx.after ? `AND (f.rank > ? OR (f.rank = ? AND f.rowid > CAST(? AS INTEGER)))` : '';
-      const curP = ctx.after ? [ctx.after.s ?? 0, ctx.after.s ?? 0, ctx.after.r] : [];
+      const rs = hasRange ? this.rangeSql(ctx, 'd2', rp) : '';
+      // With boosts, the top `depth` BM25 candidates are re-scored in JS (cursor and offset applied there).
+      const boosted = ctx.ranking;
+      const cur = ctx.after && !boosted ? `AND (f.rank > ? OR (f.rank = ? AND f.rowid > CAST(? AS INTEGER)))` : '';
+      const curP = ctx.after && !boosted ? [ctx.after.s ?? 0, ctx.after.s ?? 0, ctx.after.r] : [];
+      const boostCols = boosted ? boosted.fields.map((f, i) => `, d.${l.sortCols.get(f)!} AS b${i}`).join('') : '';
       const from = hasRange ? `${l.fts} f CROSS JOIN ${l.docs} d2 ON d2.rid = f.rowid` : `${l.fts} f`;
       // FTS5 only uses INTEGER rowid constraints (JS numbers bind as REAL): cast, or the window isn't pushed down.
       const rw = this.opts.rankWindow > 0 ? `AND f.rowid > CAST((SELECT max(rid) FROM ${l.docs}) - ? AS INTEGER)` : '';
       hitsSql =
-        `SELECT h.rid AS rid, h.rank AS rank, ${bodyCols} FROM (SELECT f.rowid AS rid, f.rank AS rank FROM ${from} ` +
+        `SELECT h.rid AS rid, h.rank AS rank, ${bodyCols}${boostCols} FROM (SELECT f.rowid AS rid, f.rank AS rank FROM ${from} ` +
         `WHERE ${l.fts} MATCH ? AND f.rank MATCH ? ${rw} ${rs ? `AND ${rs}` : ''} ${cur} ORDER BY f.rank LIMIT ? OFFSET ?) h ` +
         `JOIN ${l.docs} d ON d.rid = h.rid ORDER BY h.rank, h.rid`;
-      hp.push(m, this.weights(), ...(rw ? [this.opts.rankWindow] : []), ...rp, ...curP, take, skip);
+      const lim = boosted ? [Math.max(boosted.depth, ctx.offset + take), 0] : [take, skip];
+      hp.push(m, this.weights(), ...(rw ? [this.opts.rankWindow] : []), ...rp, ...curP, ...lim);
     } else {
       kind = 'rid';
       const cur = ctx.after ? ctx.after.r : 0;
       if (m) {
         const rp: unknown[] = [];
-        const rs = hasRange ? this.rangeSql(ctx.filters, 'd2', rp) : '';
+        const rs = hasRange ? this.rangeSql(ctx, 'd2', rp) : '';
         const from = hasRange ? `${l.fts} f CROSS JOIN ${l.docs} d2 ON d2.rid = f.rowid` : `${l.fts} f`;
         hitsSql =
           `SELECT h.rid AS rid, ${bodyCols} FROM (SELECT f.rowid AS rid FROM ${from} WHERE ${l.fts} MATCH ? ${rs ? `AND ${rs}` : ''} ` +
@@ -929,7 +971,7 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
         hp.push(m, ...rp, cur, take, skip);
       } else {
         const rp: unknown[] = [];
-        const rs = this.rangeSql(ctx.filters, 'd', rp);
+        const rs = this.rangeSql(ctx, 'd', rp);
         hitsSql = `SELECT d.rid AS rid, ${bodyCols} FROM ${l.docs} d WHERE d.rid > ? ${rs ? `AND ${rs}` : ''} ORDER BY d.rid LIMIT ? OFFSET ?`;
         hp.push(cur, ...rp, take, skip);
       }
@@ -980,10 +1022,25 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
         facetsExact = false;
       }
       if (!complete && hasStats) facetsExact = false; // as of the last refreshStats()
-      const hitRows = res[at.hits]!.rows;
+      let hitRows = res[at.hits]!.rows;
+      if (kind === 'rank' && ctx.ranking) {
+        const rk = ctx.ranking;
+        const scored = hitRows.map((x) => {
+          const mult = boostMultiplier(rk, (f) => x[`b${rk.fields.indexOf(f)}`]);
+          return { x, s: round(-Number(x.rank) * mult), r: Number(x.rid) };
+        });
+        scored.sort((a, b) => b.s - a.s || a.r - b.r); // s keeps 10 significant digits: ties are real ties
+        const a = ctx.after;
+        const from = a ? scored.findIndex((e) => e.s < (a.s ?? Infinity) || (e.s === a.s && e.r > a.r)) : ctx.offset;
+        hitRows = (from < 0 ? [] : scored.slice(from)).map((e) => ({ ...e.x, boosted: e.s }));
+      }
       const hasMore = hitRows.length > ctx.limit;
       const rows = hitRows.slice(0, ctx.limit).map((x) => {
         const rid = Number(x.rid);
+        if (kind === 'rank' && ctx.ranking) {
+          const sc = Number(x.boosted);
+          return { id: String(x.id), body: x.body, score: sc, cursor: { r: rid, s: sc } as CursorState };
+        }
         if (kind === 'rank') {
           const rank = Number(x.rank);
           return { id: String(x.id), body: x.body, score: round(-rank), cursor: { r: rid, s: rank } as CursorState };
@@ -1019,15 +1076,15 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
   ): { statements: SqlStatement[]; read: (r: SqlResult[]) => Partial<PlanResult> } {
     const l = this.layout;
     const m = this.matchExpr(ctx, exp)!;
-    const sel = ctx.sort.map((k, i) => `d.${l.sortCols.get(k.field)!} AS s${i}`).join(', ');
+    const sel = ctx.sort.map((k, i) => `${this.sortExpr(ctx, k.field)} AS s${i}`).join(', ');
     const p: unknown[] = [m];
-    const rs = this.rangeSql(ctx.filters, 'd', p);
-    const cur = ctx.after ? this.sortCursorSql(ctx.sort, ctx.after, p) : '';
+    const rs = this.rangeSql(ctx, 'd', p);
+    const cur = ctx.after ? this.sortCursorSql(ctx, ctx.sort, ctx.after, p) : '';
     p.push(ctx.limit + 1, ctx.after ? 0 : ctx.offset);
     const where = [`d.rid IN (SELECT rowid FROM ${l.fts} WHERE ${l.fts} MATCH ?)`, rs, cur]
       .filter(Boolean)
       .join(' AND ');
-    const sql = `SELECT d.rid AS rid, d.id AS id, d.body AS body, ${sel} FROM ${l.docs} d WHERE ${where} ORDER BY ${this.sortOrder(ctx.sort)} LIMIT ? OFFSET ?`;
+    const sql = `SELECT d.rid AS rid, d.id AS id, d.body AS body, ${sel} FROM ${l.docs} d WHERE ${where} ORDER BY ${this.sortOrder(ctx, ctx.sort)} LIMIT ? OFFSET ?`;
     return {
       statements: [{ sql, params: p }],
       read: (res) => {
@@ -1045,25 +1102,32 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
   }
 
   /** ORDER BY for sort keys: nulls last in both directions, then insertion order. */
-  private sortOrder(sort: readonly SortKey[]): string {
-    const l = this.layout;
+  /** SQL for a sort key: a column, or the squared distance from `near` for `_distance`. */
+  private sortExpr(ctx: QueryCtx, field: string): string {
+    if (field === DISTANCE) {
+      const g = this.resolved.source.geo!;
+      return distance2Sql(ctx.near!, `d.${this.layout.sortCols.get(g.lat)!}`, `d.${this.layout.sortCols.get(g.lng)!}`);
+    }
+    return `d.${this.layout.sortCols.get(field)!}`;
+  }
+
+  private sortOrder(ctx: QueryCtx, sort: readonly SortKey[]): string {
     const parts = sort.map((k) => {
-      const c = `d.${l.sortCols.get(k.field)!}`;
+      const c = this.sortExpr(ctx, k.field);
       return k.dir === 'desc' ? `${c} DESC` : `${c} IS NULL, ${c}`;
     });
     return [...parts, 'd.rid'].join(', ');
   }
 
   /** WHERE clause selecting rows strictly after a cursor in `sortOrder` order. */
-  private sortCursorSql(sort: readonly SortKey[], after: CursorState, params: unknown[]): string {
-    const l = this.layout;
+  private sortCursorSql(ctx: QueryCtx, sort: readonly SortKey[], after: CursorState, params: unknown[]): string {
     const v = after.v ?? [];
     // Lexicographic "after" over (k1, k2, …, rid) with nulls last.
     const ors: string[] = [];
     for (let i = 0; i <= sort.length; i++) {
       const ands: string[] = [];
       for (let j = 0; j < i; j++) {
-        const c = `d.${l.sortCols.get(sort[j]!.field)!}`;
+        const c = this.sortExpr(ctx, sort[j]!.field);
         if (v[j] === null || v[j] === undefined) ands.push(`${c} IS NULL`);
         else {
           ands.push(`${c} = ?`);
@@ -1075,7 +1139,7 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
         params.push(after.r);
       } else {
         const k = sort[i]!;
-        const c = `d.${l.sortCols.get(k.field)!}`;
+        const c = this.sortExpr(ctx, k.field);
         const x = v[i];
         if (x === null || x === undefined) continue; // nothing sorts after null except equal nulls (handled above)
         if (k.dir === 'desc') {
@@ -1114,7 +1178,13 @@ function facetSql(fields: readonly string[], from: string): { cte: string; group
   };
 }
 
+/** Pseudo field name for geohash cell tokens. */
+const GEO_FIELD = '_geo';
+
 interface QueryCtx {
+  near: NearFilter | null;
+  /** Boosts to apply (text queries in relevance order only). */
+  ranking: ResolvedRanking | null;
   parsed: ParsedQuery;
   filters: NormalizedFilter[];
   sort: SortKey[];
@@ -1150,7 +1220,8 @@ interface Plan {
   read: (res: SqlResult[]) => PlanResult;
 }
 
-const round = (x: number) => Math.round(x * 1e6) / 1e6;
+/** Scores keep 10 significant digits: FTS5 clamps the IDF of very common terms to 1e-6, so scores can be tiny. */
+const round = (x: number) => (x === 0 ? 0 : Number(x.toPrecision(10)));
 
 function sumRows(res: SqlResult[]): { rowsRead: number; rowsWritten: number } {
   let rowsRead = 0;

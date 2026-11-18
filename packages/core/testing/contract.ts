@@ -17,6 +17,12 @@ export type Product = {
   category: string;
   rank: number;
   price?: number;
+  /** Last update, days since 1970 (recency boosts). */
+  updated?: number;
+  /** Popularity (numeric boosts). */
+  stars?: number;
+  lat?: number;
+  lng?: number;
 };
 
 export const schema: SearchSchema<Product> = {
@@ -24,17 +30,18 @@ export const schema: SearchSchema<Product> = {
   fields: { name: { weight: 5 }, title: { weight: 3 }, tags: { weight: 2 }, description: { weight: 1 } },
   filterable: ['tags', 'category'],
   facets: ['tags', 'category'],
-  sortable: ['name', 'rank', 'price'],
+  sortable: ['name', 'rank', 'price', 'updated', 'stars'],
+  geo: { lat: 'lat', lng: 'lng' },
   text: { synonyms: { film: ['video'] } },
 };
 
 export const products: Product[] = [
-  { id: 'synthesia', name: 'Synthesia', title: 'AI video generation platform', tags: ['AI Avatars', 'Text to Video'], description: 'Create videos with AI avatars in 120 languages.', category: 'generator', rank: 3, price: 29 },
-  { id: 'heygen', name: 'HeyGen', title: 'AI spokesperson videos', tags: ['AI Avatars'], description: 'Avatar videos and translation. Similar to Synthesia.', category: 'generator', rank: 1, price: 24 },
-  { id: 'runway', name: 'Runway', title: 'Generative video', tags: ['Text to Video', 'Editing'], description: 'Gen-3 text to video model and an editor.', category: 'generator', rank: 2, price: 15 },
-  { id: 'descript', name: 'Descript', title: 'Edit video by editing text', tags: ['Editing', 'Transcription'], description: 'Podcast and video editing, avatars not included.', category: 'editor', rank: 5, price: 12 },
-  { id: 'avatar-studio', name: 'Avatar Studio', title: 'Photo avatars', tags: ['AI Avatars'], description: 'Photos into avatars.', category: 'generator', rank: 4 },
-  { id: 'kling', name: 'Kling', title: '可灵 AI 视频生成', tags: ['Text to Video'], description: '快手推出的人工智能视频生成模型，支持文本生成视频。', category: 'generator', rank: 6, price: 10 },
+  { id: 'synthesia', name: 'Synthesia', title: 'AI video generation platform', tags: ['AI Avatars', 'Text to Video'], description: 'Create videos with AI avatars in 120 languages.', category: 'generator', rank: 3, price: 29, updated: 100, stars: 10, lat: 51.5072, lng: -0.1276 },
+  { id: 'heygen', name: 'HeyGen', title: 'AI spokesperson videos', tags: ['AI Avatars'], description: 'Avatar videos and translation. Similar to Synthesia.', category: 'generator', rank: 1, price: 24, updated: 300, stars: 0, lat: 34.0522, lng: -118.2437 },
+  { id: 'runway', name: 'Runway', title: 'Generative video', tags: ['Text to Video', 'Editing'], description: 'Gen-3 text to video model and an editor.', category: 'generator', rank: 2, price: 15, updated: 200, stars: 5000, lat: 40.7128, lng: -74.006 },
+  { id: 'descript', name: 'Descript', title: 'Edit video by editing text', tags: ['Editing', 'Transcription'], description: 'Podcast and video editing, avatars not included.', category: 'editor', rank: 5, price: 12, updated: 50, stars: 3, lat: 37.7749, lng: -122.4194 },
+  { id: 'avatar-studio', name: 'Avatar Studio', title: 'Photo avatars', tags: ['AI Avatars'], description: 'Photos into avatars.', category: 'generator', rank: 4, updated: 10, lat: 40.6782, lng: -73.9442 },
+  { id: 'kling', name: 'Kling', title: '可灵 AI 视频生成', tags: ['Text to Video'], description: '快手推出的人工智能视频生成模型，支持文本生成视频。', category: 'generator', rank: 6, price: 10, updated: 290, stars: 1, lat: 39.9042, lng: 116.4074 },
 ]; // prettier-ignore
 
 export type Factory = (s: SearchSchema<Product>, docs: Product[]) => Promise<SearchIndex<Product>>;
@@ -221,6 +228,73 @@ export function runContract(name: string, make: Factory, caps: Capabilities = {}
       expect(del.count).toBe(1);
       expect(await b.count()).toBe(5);
       expect(await ids(b, { q: 'synthesia' })).toEqual(['heygen']);
+    });
+
+    it('boosts recency with a bounded decay, and only reorders text queries', async () => {
+      const b = await make(schema, products);
+      const recency = { field: 'updated', origin: 300, scale: 10, decay: 0.1, weight: 1 };
+      const boosted = await ids(b, { q: 'video', boost: { recency } });
+      expect(boosted.slice(0, 2)).toEqual(['heygen', 'kling']);
+      expect((await ids(b, { q: 'video', boost: false })).sort()).toEqual([...boosted].sort());
+      // A moderate weight (0.3): an old exact name match still beats a fresh passing mention. (FTS5's BM25 saturates
+      // field weights — the name match scores ≈ 1.7× the mention — so weights ≥ 0.5 can flip such pairs.)
+      expect((await ids(b, { q: 'synthesia', boost: { recency: { ...recency, weight: 0.3 } } }))[0]).toBe('synthesia');
+      // Sorted and empty queries ignore boosts.
+      expect(await ids(b, { sort: [{ field: 'rank' }], boost: { recency } })).toEqual(
+        await ids(b, { sort: [{ field: 'rank' }] }),
+      );
+      const scores = (await b.search({ q: 'video', boost: { recency } })).hits.map((h) => h.score);
+      expect([...scores].sort((x, y) => y - x)).toEqual(scores);
+    });
+
+    it('boosts by a numeric field with a cap', async () => {
+      const b = await make(schema, products);
+      const plain = await ids(b, { q: 'video' });
+      expect(await ids(b, { q: 'video', boost: { numeric: [{ field: 'stars', max: 0 }] } })).toEqual(plain);
+      const r = await ids(b, { q: 'video', boost: { numeric: [{ field: 'stars', modifier: 'log1p', max: 3 }] } });
+      if (stats) expect(r[0]).toBe('runway');
+      // The cap bounds the effect: a tiny cap can't lift runway over a much better text match.
+      const capped = await b.search({
+        q: 'synthesia',
+        boost: { numeric: [{ field: 'stars', modifier: 'log1p', max: 0.1 }] },
+      });
+      expect(capped.hits[0]?.id).toBe('synthesia');
+      await expect(b.search({ q: 'video', boost: { numeric: [{ field: 'category' }] } })).rejects.toThrow(/sortable/);
+    });
+
+    it('pages boosted results with cursors', async () => {
+      const b = await make(schema, products);
+      const boost = {
+        recency: { field: 'updated', origin: 300, scale: 50, weight: 0.8 },
+        numeric: [{ field: 'stars', modifier: 'log1p' as const }],
+      };
+      const all = await ids(b, { q: 'video', boost, limit: 100 });
+      const seen: string[] = [];
+      let cursor: string | undefined;
+      for (let i = 0; i < 10; i++) {
+        const r: Awaited<ReturnType<typeof b.search>> = await b.search({ q: 'video', boost, limit: 2, cursor });
+        seen.push(...r.hits.map((h) => h.id));
+        if (!r.cursor) break;
+        cursor = r.cursor;
+      }
+      expect(seen).toEqual(all);
+    });
+
+    it('filters by radius and sorts by distance', async () => {
+      const b = await make(schema, products);
+      const nyc = { lat: 40.7128, lng: -74.006 };
+      expect((await ids(b, { near: { ...nyc, radiusKm: 50 } })).sort()).toEqual(['avatar-studio', 'runway']);
+      const r = await b.search({ near: { ...nyc, radiusKm: 1000 }, sort: [{ field: '_distance' }] });
+      expect(r.hits.map((h) => h.id)).toEqual(['runway', 'avatar-studio']);
+      expect(r.hits[0]?.distanceKm).toBe(0);
+      expect(r.hits[1]?.distanceKm).toBeGreaterThan(5);
+      expect(r.hits[1]?.distanceKm).toBeLessThan(10);
+      expect(await ids(b, { q: 'video', near: { lat: 34.05, lng: -118.25, radiusKm: 100 } })).toEqual(['heygen']);
+      const world = await b.search({ near: { ...nyc, radiusKm: 20000 }, sort: [{ field: '_distance', dir: 'desc' }] });
+      expect(world.total).toBe(6);
+      expect(world.hits[0]?.id).toBe('kling');
+      await expect(b.search({ sort: [{ field: '_distance' }] })).rejects.toThrow(/near/);
+      await expect(b.search({ near: { ...nyc, radiusKm: -1 } })).rejects.toThrow(/radius/);
     });
 
     it('rejects filters, facets and sorts on undeclared fields', async () => {

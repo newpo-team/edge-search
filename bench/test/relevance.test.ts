@@ -12,3 +12,14 @@ describe('relevance (hand-judged set)', async () => {
       expect(r.mrr).toBeGreaterThanOrEqual(0.8);
     });
 });
+
+describe('relevance with boosts and geo', async () => {
+  const { evaluateBoosts } = await import('../relevance/boosts.ts');
+  for (const r of await evaluateBoosts())
+    it(`${r.backend}: boosts help the intent set, cost ≤ 0.05 NDCG on date-agnostic judgments, geo is exact`, () => {
+      expect(r.intentBoosted).toBeGreaterThan(r.intentPlain);
+      expect(r.mainBoosted).toBeGreaterThanOrEqual(r.mainPlain - 0.05);
+      expect(r.geoPrecision).toBe(1);
+      expect(r.geoRecall).toBe(1);
+    });
+});

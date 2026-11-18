@@ -104,3 +104,32 @@ describe('sqlite storage', () => {
     ).toThrow(/index name/);
   });
 });
+
+describe('sqlite boosts and geo', () => {
+  it('re-scores only the top `depth` BM25 candidates, and combines with rankWindow', async () => {
+    const ix = make(new DatabaseSync(':memory:'));
+    await ix.upsert(products);
+    const recency = { field: 'updated', origin: 300, scale: 10, decay: 0.1, weight: 1 };
+    const full = await ix.search({ q: 'video', boost: { recency } });
+    expect(full.hits[0]?.id).toBe('heygen');
+    const shallow = await ix.search({ q: 'video', boost: { recency, depth: 1 }, limit: 1 });
+    const plainTop = (await ix.search({ q: 'video', limit: 1 })).hits[0]?.id;
+    expect(shallow.hits[0]?.id).toBe(plainTop); // only the BM25 #1 was a candidate
+    const windowed = make(new DatabaseSync(':memory:'), { rankWindow: 3 });
+    await windowed.upsert(products);
+    const w = await windowed.search({ q: 'video', boost: { recency } });
+    expect(w.hits.every((h) => ['runway', 'descript', 'avatar-studio', 'kling'].includes(h.id))).toBe(true);
+  });
+
+  it('pre-filters `near` with geohash cell tokens and needs a reindex when geo is added', async () => {
+    const db = new DatabaseSync(':memory:');
+    const noGeo = { ...schema, geo: undefined };
+    await new SqliteIndex<Product>({ driver: nodeDriver(db), name: 'g', schema: noGeo }).upsert(products);
+    const strict = new SqliteIndex<Product>({ driver: nodeDriver(db), name: 'g', schema });
+    await expect(strict.search({ q: 'x' })).rejects.toThrow(/reindex/);
+    const ix = new SqliteIndex<Product>({ driver: nodeDriver(db), name: 'g', schema, onSchemaChange: 'reindex' });
+    const r = await ix.search({ near: { lat: 40.7128, lng: -74.006, radiusKm: 50 } });
+    expect(r.hits.map((h) => h.id).sort()).toEqual(['avatar-studio', 'runway']);
+    expect(r.meta?.rowsRead).toBeLessThan(40);
+  });
+});

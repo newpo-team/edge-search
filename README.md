@@ -8,7 +8,8 @@ query runs in your Worker, and an idle index costs only storage.
   without changing a search call.
 - **Search features you expect**: BM25 with field weights, typo tolerance and "did you mean", search-as-you-type,
   phrases and exclusions, synonyms, filters (keyword, any / all / not, ranges), facet counts, sorting, highlights and
-  snippets, stable cursors, CJK / Thai segmentation.
+  snippets, stable cursors, CJK / Thai segmentation, recency and numeric ranking boosts, geo radius filters and
+  distance sorting.
 - **Predictable cost**: every query reads a bounded number of rows (D1 / Durable Objects bill per row read), reported
   in each response.
 - **Production pieces included**: a deployable search Worker with API keys, service-binding RPC, R2-staged bulk
@@ -123,7 +124,7 @@ one shard of the split measured alone.
 
 ## Documentation
 
-- [API reference](docs/api.md) · [Architecture](docs/architecture.md) · [Scaling guide](docs/scaling.md) ·
+- [API reference](docs/api.md) · [Ranking boosts & geo](docs/ranking.md) · [Architecture](docs/architecture.md) · [Scaling guide](docs/scaling.md) ·
   [Cost guide](docs/costs.md) · [Sharding](docs/sharding.md) · [Search Worker](docs/worker.md)
 - [Benchmarks](docs/benchmarks.md) · [Relevance](docs/relevance.md) ·
   [FTS5 in Durable Objects](docs/durable-objects.md) · [Limitations](docs/limitations.md) ·

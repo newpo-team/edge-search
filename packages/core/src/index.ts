@@ -37,6 +37,7 @@ export { annotate, escapeHtml, highlight, makeMatcher, termMatches, type TermMat
 export { compareMerged, mergeSorted, reciprocalRankFusion, type SourcedHit } from './merge.js';
 export {
   checkFacets,
+  DISTANCE,
   checkSort,
   DEFAULT_FACET_LIMIT,
   DEFAULT_LIMIT,
@@ -47,3 +48,20 @@ export {
   type Paging,
 } from './request.js';
 export { gunzip, gunzipText, gzip, readNdjson } from './compress.js';
+export {
+  boostMultiplier,
+  checkNear,
+  coverCells,
+  DEFAULT_BOOST_DEPTH,
+  distance2Sql,
+  distanceKm,
+  GEO_PRECISIONS,
+  geoCells,
+  geohash,
+  kmPerDegLng,
+  numericMultiplier,
+  pointOf,
+  recencyMultiplier,
+  resolveRanking,
+  type ResolvedRanking,
+} from './ranking.js';

@@ -6,6 +6,24 @@ All packages share one version.
 
 ## [Unreleased]
 
+### Added
+
+- Ranking boosts: recency decay on a date field (`exp` / `gauss` / `linear`, bounded by `weight`) and numeric field
+  boosts with a modifier and a cap, multiplied with BM25. Schema defaults (`schema.ranking`) and per-request
+  overrides (`boost`, `boost: false`). Exact in the memory backend; the sqlite backend re-scores the top `depth` BM25
+  candidates per shard; works with sharding, `rankWindow` and cursors.
+- Geo: `schema.geo` point fields, `near: { lat, lng, radiusKm }` radius filter, `_distance` sort and
+  `hit.distanceKm`. The sqlite backend pre-filters with geohash cell tokens in the FTS index (index-friendly, no
+  extra rows written) and checks the exact radius on numeric columns.
+- Worker query string: `near=lat,lng,km`, `sort=_distance`, `boost=0`.
+- Relevance checks for boosts (date-agnostic and intent sets) and geo (precision / recall).
+
+### Changed
+
+- Scores keep 10 significant digits instead of 6 decimals (FTS5 clamps the IDF of very common terms to 1e-6, which
+  made some scores round to 0).
+- Contract test schema gains `updated`, `stars`, `lat`, `lng` fields.
+
 ## [0.1.0] - 2026-11-18
 
 First release.
