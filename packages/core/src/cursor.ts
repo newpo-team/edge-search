@@ -43,6 +43,14 @@ export function decodeCursor<T = unknown>(queryKey: string, cursor: string): T {
 /** A stable key for everything that determines result order: q, filters, sort, fuzzy, prefix. */
 export function queryKey(req: SearchRequest): string {
   return hash53(
-    JSON.stringify([req.q ?? '', req.filters ?? null, req.sort ?? null, req.fuzzy !== false, req.prefix !== false]),
+    JSON.stringify([
+      req.q ?? '',
+      req.filters ?? null,
+      req.sort ?? null,
+      req.fuzzy !== false,
+      req.prefix !== false,
+      req.boost ?? null,
+      req.near ?? null,
+    ]),
   ).toString(36);
 }

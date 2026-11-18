@@ -16,6 +16,8 @@
  * @module
  */
 import {
+  checkNear,
+  resolveRanking,
   checkFacets,
   checkSort,
   normalizeFilters,
@@ -164,7 +166,8 @@ export class ShardedIndex<D extends Doc = Doc> implements SearchIndex<D> {
     const t0 = now();
     // Validate here: a caller error must not look like a failing shard.
     normalizeFilters(this.resolved, req.filters);
-    checkSort(this.resolved, req.sort);
+    checkSort(this.resolved, req.sort, checkNear(this.resolved, req.near));
+    resolveRanking(this.resolved, req);
     checkFacets(this.resolved, req.facets);
     const { limit, page, offset } = paging(req);
     const key = queryKey(req);

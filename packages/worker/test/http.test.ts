@@ -65,6 +65,15 @@ describe('HTTP API', () => {
     expect(notSortable.error.code).toBe('not_sortable');
   });
 
+  it('parses near, distance sort and boost switches from the query string', async () => {
+    const r = (await (
+      await call('/v1/indexes/products/search?near=40.7128,-74.006,50&sort=_distance&boost=0', { headers: reader })
+    ).json()) as SearchResponse;
+    expect(r.hits.map((h) => h.id)).toEqual(['runway', 'avatar-studio']);
+    expect(r.hits[1]?.distanceKm).toBeGreaterThan(5);
+    expect((await call('/v1/indexes/products/search?near=1,2', { headers: reader })).status).toBe(400);
+  });
+
   it('gets, deletes and reports stats', async () => {
     const d = (await (await call('/v1/indexes/sharded/documents/heygen', { headers: reader })).json()) as {
       name: string;

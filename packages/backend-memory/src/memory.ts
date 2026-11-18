@@ -21,6 +21,12 @@ import {
   normalize,
   surfaceForm,
   matchesFilters,
+  boostMultiplier,
+  checkNear,
+  DISTANCE,
+  distanceKm,
+  pointOf,
+  resolveRanking,
   ms,
   normalizeFilters,
   now,
@@ -147,7 +153,9 @@ export class MemoryIndex<D extends Doc = Doc> implements SearchIndex<D> {
     const t0 = now();
     const s = this.resolved;
     const filters = normalizeFilters(s, req.filters);
-    const sort = checkSort(s, req.sort);
+    const near = checkNear(s, req.near);
+    const sort = checkSort(s, req.sort, near);
+    const ranking = resolveRanking(s, req);
     const facetFields = checkFacets(s, req.facets);
     const { limit, page: askedPage } = paging(req);
     const parsed = parseQuery(req.q, s.analyzer, { prefix: req.prefix });
@@ -156,9 +164,16 @@ export class MemoryIndex<D extends Doc = Doc> implements SearchIndex<D> {
     const after = req.cursor ? decodeCursor<CursorState>(key, req.cursor) : null;
 
     let allow: Uint8Array | null = null;
-    if (filters.length) {
+    // Distance from the `near` point per document (NaN: no point).
+    const dist: Float64Array | null = near ? new Float64Array(engine.size) : null;
+    if (filters.length || near) {
       allow = new Uint8Array(engine.size);
       this.order.forEach((d, i) => {
+        if (dist) {
+          const p = pointOf(s, d);
+          dist[i] = p ? distanceKm(near!, p[0], p[1]) : NaN;
+          if (!(dist[i]! <= near!.radiusKm)) return;
+        }
         if (matchesFilters(d, filters)) allow![i] = 1;
       });
     }
@@ -169,7 +184,17 @@ export class MemoryIndex<D extends Doc = Doc> implements SearchIndex<D> {
           docText: (d, fi) => textOf(this.order[d]?.[s.textFields[fi]!]),
         });
     let ranked = m.ranked;
-    const sortCols = sort.map((k) => engine.sortValues.get(k.field)!);
+    // Ranking boosts multiply BM25 scores of text queries (exactly, over every match).
+    if (ranking && parsed.include.length && !sort.length) {
+      ranked = ranked
+        .map(([d, sc]): [number, number] => {
+          const v = sc * boostMultiplier(ranking, (f) => engine.sortValues.get(f)?.[d]);
+          return [d, v === 0 ? 0 : Number(v.toPrecision(10))];
+        })
+        .sort((a, b) => b[1] - a[1] || a[0] - b[0]);
+    }
+    const distCol = dist ? Array.from(dist, (x) => (Number.isNaN(x) ? null : Math.round(x * 1000) / 1000)) : [];
+    const sortCols = sort.map((k) => (k.field === DISTANCE ? distCol : engine.sortValues.get(k.field)!));
     const keyOf = (d: number, score: number): CursorState => ({
       v: sort.length ? sortCols.map((c) => c[d] ?? null) : null,
       s: score,
@@ -203,6 +228,7 @@ export class MemoryIndex<D extends Doc = Doc> implements SearchIndex<D> {
       if (shown) hit.doc = shown;
       if (sort.length) hit.sort = sortCols.map((c) => c[d] ?? null);
       if (req.hitCursors) hit.cursor = encodeCursor(key, keyOf(d, score));
+      if (dist && !Number.isNaN(dist[d]!)) hit.distanceKm = Math.round(dist[d]! * 1000) / 1000;
       Object.assign(hit, annotate(doc, s.textFields, s.analyzer, matcher, req));
       return hit;
     });

@@ -117,3 +117,53 @@ describe('sqlite vs memory (3,000 synthetic jobs)', () => {
     expect(after.totalExact).toBe(true);
   });
 });
+
+describe('geo and boosts: sqlite vs memory', () => {
+  const cities: Array<[number, number]> = [
+    [40.71, -74.0],
+    [34.05, -118.24],
+    [41.88, -87.63],
+    [47.61, -122.33],
+    [30.27, -97.74],
+  ];
+  const geoSchema = { ...jobSchema, geo: { lat: 'lat', lng: 'lng' } };
+  const geoDocs = docs.slice(0, 1500).map((d, i) => {
+    const [la, lo] = cities[i % cities.length]!;
+    return { ...d, lat: la + ((i * 37) % 100) / 100 - 0.5, lng: lo + ((i * 53) % 100) / 100 - 0.5 };
+  });
+
+  it('finds the same documents within a radius, in the same distance order', async () => {
+    const m = new MemoryIndex<Job>('g', geoSchema, '1', geoDocs as Job[]);
+    const q = new SqliteIndex<Job>({
+      driver: nodeDriver(new DatabaseSync(':memory:')),
+      name: 'g',
+      schema: geoSchema,
+      window: 5000,
+    });
+    await q.upsert(geoDocs as Job[]);
+    for (const near of [
+      { lat: 40.71, lng: -74.0, radiusKm: 25 },
+      { lat: 41.9, lng: -87.6, radiusKm: 60 },
+      { lat: 37, lng: -100, radiusKm: 1500 },
+    ]) {
+      const req: SearchRequest = { near, sort: [{ field: '_distance' }], limit: 50, facets: ['state'], fuzzy: false };
+      const [a, b] = await Promise.all([m.search(req), q.search(req)]);
+      expect(b.total).toBe(a.total);
+      expect(b.hits.map((h) => h.sort)).toEqual(a.hits.map((h) => h.sort));
+      const kw = await Promise.all([
+        m.search({ ...req, q: 'engineer', sort: undefined }),
+        q.search({ ...req, q: 'engineer', sort: undefined }),
+      ]);
+      expect(kw[1].total).toBe(kw[0].total);
+    }
+  });
+
+  it('a recency boost lifts fresh postings without losing relevance', async () => {
+    const boost = { recency: { field: 'posted_day', origin: 2030, scale: 7, weight: 0.3 } };
+    const plain = await sql.search({ q: 'registered nurse', limit: 10, prefix: false });
+    const boosted = await sql.search({ q: 'registered nurse', limit: 10, prefix: false, boost });
+    const avgDay = (r: typeof plain) => r.hits.reduce((s, h) => s + Number(h.doc?.posted_day), 0) / r.hits.length;
+    expect(avgDay(boosted)).toBeGreaterThan(avgDay(plain));
+    expect(boosted.hits.every((h) => /nurse/i.test(String(h.doc?.title) + String(h.doc?.description)))).toBe(true);
+  });
+});

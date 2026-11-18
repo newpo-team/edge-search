@@ -25,11 +25,16 @@ export function paging(req: SearchRequest): Paging {
 }
 
 /** Validates `sort` keys against the schema. */
-export function checkSort(schema: ResolvedSchema, sort: readonly SortKey[] | undefined): SortKey[] {
+/** Sort key for distance from the request's `near` point. */
+export const DISTANCE = '_distance';
+
+export function checkSort(schema: ResolvedSchema, sort: readonly SortKey[] | undefined, near?: unknown): SortKey[] {
   const out: SortKey[] = [];
   for (const k of sort ?? []) {
     if (!k || typeof k.field !== 'string') throw new SearchError('invalid_request', 'sort keys need a field');
-    if (!schema.sortable.has(k.field)) throw new SearchError('not_sortable', `field ${k.field} is not sortable`);
+    if (k.field === DISTANCE) {
+      if (!near) throw new SearchError('not_sortable', `sorting by ${DISTANCE} needs a near filter`);
+    } else if (!schema.sortable.has(k.field)) throw new SearchError('not_sortable', `field ${k.field} is not sortable`);
     if (k.dir !== undefined && k.dir !== 'asc' && k.dir !== 'desc')
       throw new SearchError('invalid_request', `sort ${k.field}: dir must be asc or desc`);
     out.push({ field: k.field, dir: k.dir ?? 'asc' });

@@ -52,6 +52,8 @@ const schema: SearchSchema<Job> = {
 | `sortable`   | Fields usable in `sort` and range filters (`gte` …). Numbers or strings.                                                                                                  |
 | `stored`     | Fields kept for `hit.doc` (default all). Text fields left out can't be highlighted (and the sqlite backend can't `reindex()` without them). Facet fields are always kept. |
 | `text`       | Analyzer options — see [Text helpers](#text-helpers). Changing them (except synonyms) requires a reindex.                                                                 |
+| `geo`        | `{ lat, lng }`: numeric fields holding a point, for `near` and `_distance` ([ranking.md](ranking.md#geo-radius-filter-and-distance-sort)).                                |
+| `ranking`    | Default boosts for text queries: `{ recency?, numeric?, depth? }` ([ranking.md](ranking.md)).                                                                             |
 
 Use a `type` alias (or extend `Doc`) for your document type: TypeScript `interface`s don't satisfy
 `Record<string, unknown>`.
@@ -76,23 +78,25 @@ interface SearchIndex<D> {
 
 ## SearchRequest
 
-| Field        | Default   | Meaning                                                                                               |
-| ------------ | --------- | ----------------------------------------------------------------------------------------------------- |
-| `q`          | `''`      | Query text ([syntax](#query-syntax)). Empty = every document passing the filters.                     |
-| `filters`    | —         | `field → condition` ([filters](#filters)). Conditions on different fields are ANDed.                  |
-| `facets`     | —         | Facet fields to count over the matched set (not just the page).                                       |
-| `facetLimit` | 30        | Max values per facet.                                                                                 |
-| `sort`       | relevance | `[{ field, dir?: 'asc' \| 'desc' }]`, tie-breakers in order. Nulls sort last in both directions.      |
-| `page`       | 1         | 1-based; clamped to the last page.                                                                    |
-| `limit`      | 20        | 1 … 1000.                                                                                             |
-| `cursor`     | —         | From a previous response: the next page, stable under concurrent writes, at any depth.                |
-| `fuzzy`      | true      | Typo tolerance: 1 edit for 4–7 letter words, 2 from 8 letters, none below 4; first letter must match. |
-| `prefix`     | true      | Complete the last word (search-as-you-type). Send `false` for submitted searches — it is cheaper.     |
-| `highlight`  | false     | `true` or `{ fields, pre, post, escapeHtml, snippetWords, ellipsis }` → `hit.highlights`.             |
-| `matches`    | false     | `hit.matches`: field → matched index terms.                                                           |
-| `fields`     | all       | Project `hit.doc` to these fields; `[]` returns no document.                                          |
-| `timeoutMs`  | 5000      | Sharded: per-shard time limit (partial results after it).                                             |
-| `hitCursors` | false     | Attach `hit.cursor` (resume after this hit) — used by the sharded backend.                            |
+| Field        | Default          | Meaning                                                                                                              |
+| ------------ | ---------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `q`          | `''`             | Query text ([syntax](#query-syntax)). Empty = every document passing the filters.                                    |
+| `filters`    | —                | `field → condition` ([filters](#filters)). Conditions on different fields are ANDed.                                 |
+| `facets`     | —                | Facet fields to count over the matched set (not just the page).                                                      |
+| `facetLimit` | 30               | Max values per facet.                                                                                                |
+| `sort`       | relevance        | `[{ field, dir?: 'asc' \| 'desc' }]`, tie-breakers in order. Nulls sort last in both directions.                     |
+| `page`       | 1                | 1-based; clamped to the last page.                                                                                   |
+| `limit`      | 20               | 1 … 1000.                                                                                                            |
+| `cursor`     | —                | From a previous response: the next page, stable under concurrent writes, at any depth.                               |
+| `fuzzy`      | true             | Typo tolerance: 1 edit for 4–7 letter words, 2 from 8 letters, none below 4; first letter must match.                |
+| `prefix`     | true             | Complete the last word (search-as-you-type). Send `false` for submitted searches — it is cheaper.                    |
+| `highlight`  | false            | `true` or `{ fields, pre, post, escapeHtml, snippetWords, ellipsis }` → `hit.highlights`.                            |
+| `matches`    | false            | `hit.matches`: field → matched index terms.                                                                          |
+| `fields`     | all              | Project `hit.doc` to these fields; `[]` returns no document.                                                         |
+| `timeoutMs`  | 5000             | Sharded: per-shard time limit (partial results after it).                                                            |
+| `hitCursors` | false            | Attach `hit.cursor` (resume after this hit) — used by the sharded backend.                                           |
+| `boost`      | schema `ranking` | Ranking boosts for this text query, or `false` for plain BM25 ([ranking.md](ranking.md)).                            |
+| `near`       | —                | `{ lat, lng, radiusKm }`: only documents within the radius (needs `schema.geo`); sort with `{ field: '_distance' }`. |
 
 ## Query syntax
 
@@ -127,7 +131,7 @@ A condition on a field not declared `filterable` (or `sortable` for ranges) thro
 
 ```ts
 {
-  hits: [{ id, score, doc?, highlights?, matches?, sort?, cursor? }],
+  hits: [{ id, score, doc?, highlights?, matches?, sort?, cursor?, distanceKm? }],
   facets: { state: { CA: 120, NY: 80 } },  // values in descending count order
   total: 1234,
   totalExact: true,    // false: total is an estimate (sqlite: more matches than the window)

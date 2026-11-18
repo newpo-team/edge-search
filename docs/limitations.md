@@ -13,7 +13,7 @@ Known limits and trade-offs, by backend. Most are deliberate — each one keeps 
 - **Phrases** in arrays: array values are joined, so a phrase can match across two adjacent values.
 - **Sorting** compares strings by code unit (case-sensitive); store a lower-cased copy for case-insensitive order.
 - **No disjunctive facets** (counts that ignore the facet's own filter) — run a second request without that filter.
-- **No geo search** yet (filter on a geohash prefix keyword field as a workaround).
+- **Geo**: one point per document; distances use the equirectangular approximation (see ranking.md).
 
 ## memory
 
@@ -36,6 +36,8 @@ Known limits and trade-offs, by backend. Most are deliberate — each one keeps 
 - **No head-field bonus** (exact name match) as in the memory backend; FTS5 BM25 uses whole-row length
   normalization. Relevance on the judged set is on par with the memory backend (see relevance.md).
 - **Prefixes shorter than `minPrefixLength` (3)** match whole words only.
+- **Boosts re-score the top `depth` BM25 candidates** (default 200 per shard): a weak text match far down the BM25
+  list cannot be lifted by a boost.
 - **Keyword filter tokens are 53-bit hashes**: a collision between two values of the same field is possible in
   theory (≈ 10⁻⁶ for 100k distinct values).
 - **Typo correction needs `refreshTerms()`** for best results (otherwise it scans the live vocabulary, bounded at 20k

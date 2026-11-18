@@ -3,7 +3,7 @@
  *
  *   GET  /health
  *   GET  /v1/indexes                                   list configured indexes            (search key)
- *   GET  /v1/indexes/:name/search?q=…&limit=…          search (query-string form)         (search key, or public)
+ *   GET  /v1/indexes/:name/search?q=…&limit=…          search (query-string form; near=lat,lng,km; boost=0)
  *   POST /v1/indexes/:name/search        {SearchRequest}                                   (search key, or public)
  *   GET  /v1/indexes/:name/documents/:id               fetch one document                 (search key)
  *   POST /v1/indexes/:name/documents     [docs] | NDJSON   upsert                         (admin key)
@@ -324,5 +324,12 @@ export function searchFromQuery(p: URLSearchParams): SearchRequest {
     if (v !== undefined) r[k] = v;
   }
   if (p.has('timeoutMs')) r.timeoutMs = num('timeoutMs');
+  if (p.has('near')) {
+    const [lat, lng, radiusKm] = p.get('near')!.split(',').map(Number);
+    if (![lat, lng, radiusKm].every((x) => Number.isFinite(x)))
+      throw new HttpError(400, 'invalid_request', 'near must be lat,lng,radiusKm');
+    r.near = { lat: lat!, lng: lng!, radiusKm: radiusKm! };
+  }
+  if (p.has('boost') && ['0', 'false', 'no'].includes(p.get('boost')!.toLowerCase())) r.boost = false;
   return r;
 }
