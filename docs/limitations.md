@@ -17,7 +17,8 @@ Known limits and trade-offs, by backend. Most are deliberate — each one keeps 
 
 ## memory
 
-- Everything in isolate memory (128 MB per isolate): size by snapshot, ≤ ~5–10 MB gzipped.
+- Everything in isolate memory (128 MB per isolate): size by snapshot, ≤ ~5 MB gzipped (≈ 10–20k job postings).
+- Typo expansion scans the vocabulary linearly: 1–10 ms queries at 10–50k long documents.
 - Writes rebuild the whole index on the next search — batch them; publish by bumping the data version.
 
 ## sqlite (D1 / Durable Object)

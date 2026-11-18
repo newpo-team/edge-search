@@ -17,10 +17,10 @@ regression test (`bench/test/relevance.test.ts`) fails CI if NDCG@10 drops below
 
 ## Results (v0.1.0)
 
-| Backend            | NDCG@10 | P@5   | MRR   |
-| ------------------ | ------- | ----- | ----- |
-| memory             | 0.918   | 0.929 | 0.895 |
-| sqlite (FTS5)      | 0.931   | 0.946 | 0.868 |
+| Backend             | NDCG@10 | P@5   | MRR   |
+| ------------------- | ------- | ----- | ----- |
+| memory              | 0.918   | 0.929 | 0.895 |
+| sqlite (FTS5)       | 0.931   | 0.946 | 0.868 |
 | sharded, 4 × sqlite | 0.933   | 0.929 | 0.944 |
 
 NDCG@10 uses gains 2^grade − 1; P@5 counts grade ≥ 2 as relevant (denominator min(5, #relevant)); MRR is the

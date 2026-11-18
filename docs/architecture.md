@@ -41,7 +41,8 @@ and a head-field bonus (×3 exact, ×1.6 leading). A write marks the index stale
 
 Snapshots are immutable gzipped JSON objects in R2 at `<name>/<version>/memory.json.gz` (documents + postings +
 schema fingerprint). `openMemoryIndex` keeps one index per name and isolate and reloads when the data version
-changes. Fit: up to ~50k short documents — size by snapshot (≤ 5–10 MB gzipped), since each isolate has 128 MB.
+changes. Fit: size by snapshot (≤ ~5 MB gzipped) — ≈ 50k short listings or ≈ 10–20k job-posting-sized documents,
+since each isolate has 128 MB (see [scaling.md](scaling.md#size-a-memory-index)).
 
 ## sqlite backend
 
@@ -91,6 +92,13 @@ match. The planner is built around these two facts:
 - **Typos**: the first round trip also checks the query terms in `fts5vocab`. Only when a term is missing do two more
   round trips run: candidates from `<p>_terms` (same first letter, length ± budget) → bounded edit distance in JS →
   re-run with the correction, and a `suggestion` ("did you mean") in its surface form.
+  _Why not a trigram FTS5 table for typos?_ A misspelled word shares only some trigrams with the right one, so the
+  candidate query has to OR all of its trigrams (`"eng" OR "ngi" OR … "ner"`); common trigrams (`ing`, `ner`) match
+  a large share of the vocabulary, and since every yielded row is billed, ranking those candidates costs thousands of
+  rows per typo. Keying the vocabulary by (first letter, length ± 2) bounds the candidates to a narrow B-tree range
+  (roughly 1–3% of the vocabulary) at the price of not correcting first-letter typos — the same rule the
+  memory backend applies. The trigram tokenizer works on D1 and Durable Objects (verified) if you want substring
+  search on a short field.
 - **Partial matches**: when no document matches every word, the query is re-run with OR (`meta.fallback`).
 - **Prefix**: the last word becomes `("eng" OR "eng"*)` — the exact form counts twice in BM25, so "engineer" outranks
   "engineering" while still completing.

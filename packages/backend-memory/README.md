@@ -15,5 +15,5 @@ const index = await openMemoryIndex(
 const res = await index.search({ q: 'ai avtar', facets: ['tags'] });
 ```
 
-Best for up to ~50k short documents (snapshot ≤ 5–10 MB gzipped). Larger: [`@edge-search/sqlite`](../backend-sqlite).
+Best for small corpora: keep the snapshot ≤ ~5 MB gzipped (≈ 50k short listings, ≈ 10–20k job postings). Larger: [`@edge-search/sqlite`](../backend-sqlite).
 Docs: [API](../../docs/api.md#edge-searchmemory), [architecture](../../docs/architecture.md#memory-backend).
