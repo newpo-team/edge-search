@@ -18,6 +18,8 @@ import {
   gunzipText,
   gzip,
   makeMatcher,
+  normalize,
+  surfaceForm,
   matchesFilters,
   ms,
   normalizeFilters,
@@ -283,7 +285,9 @@ export function suggest(raw: readonly string[], corrections: ReadonlyMap<string,
   return raw
     .map((w) => {
       const terms = s.analyzer.terms(w.replace(/"/g, ''));
-      return terms.some((t) => corrections.has(t)) ? terms.map((t) => corrections.get(t) ?? t).join(' ') : w;
+      return terms.some((t) => corrections.has(t))
+        ? terms.map((t) => (corrections.has(t) ? surfaceForm(normalize(w), corrections.get(t)!) : t)).join(' ')
+        : w;
     })
     .join(' ');
 }
