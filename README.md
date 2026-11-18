@@ -112,7 +112,7 @@ documents). Full methodology, per-class tables and raw results: [docs/benchmarks
   [Cost guide](docs/costs.md) · [Sharding](docs/sharding.md) · [Search Worker](docs/worker.md)
 - [Benchmarks](docs/benchmarks.md) · [Relevance](docs/relevance.md) ·
   [FTS5 in Durable Objects](docs/durable-objects.md) · [Limitations](docs/limitations.md) ·
-  [Design: R2 segments for 100M+](docs/segments-design.md)
+  [Design: R2 segments for 100M+](docs/segments-design.md) · [Roadmap](docs/roadmap.md)
 
 ## Contributing
 

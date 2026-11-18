@@ -1,5 +1,11 @@
 # edge-search — design (draft, 2026-11-18)
 
+> **Status (2026-11-18):** implemented as the monorepo in this repository — `memory`, `sqlite` (D1 + Durable Object
+> SQLite, FTS5 verified in DOs), `sharded` and the deployable `worker`; `segments` and the `vector` add-on are designed
+> only (docs/segments-design.md, docs/roadmap.md). Current architecture: docs/architecture.md. This file is the original
+> internal design draft (it names internal products) — remove or rewrite it before publishing the repository.
+
+
 Internal full-text (+ optional semantic) search for our products, running on Cloudflare Workers with D1 and R2.
 Replaces Meilisearch-style servers (the directory sites died when `search.nattergpt.com` went down).
 Goals: no always-on server, near-zero cost at small scale, scales to millions (then hundreds of millions) of documents,
