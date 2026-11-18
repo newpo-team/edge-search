@@ -14,14 +14,20 @@ L1=$(f 1:0); L2=$(f 2:0 2:1); L4=$(f 4:0 4:1 4:2 4:3)
 WPID=""
 start_worker() {
   if curl -s -o /dev/null http://127.0.0.1:8787/; then echo "port 8787 busy — stop the other worker first"; exit 1; fi
-  (cd bench/worker && setsid npx wrangler dev --config wrangler.local.jsonc --persist-to ../.local/wrangler --port 8787 --ip 127.0.0.1 > ../.local/dev.log 2>&1) &
+  # setsid as the direct child: $! is the leader of a new process group, so stop_worker can kill wrangler + workerd.
+  cd bench/worker
+  # Freeze the code under test: bundle once, then serve the bundle (source edits can't reload it mid-run).
+  npx wrangler deploy --dry-run --config wrangler.local.jsonc --outdir ../.local/bundle > /dev/null 2>&1
+  setsid npx wrangler dev ../.local/bundle/index.js --no-bundle --config wrangler.local.jsonc --persist-to ../.local/wrangler --port 8787 --ip 127.0.0.1 > ../.local/dev.log 2>&1 &
   WPID=$!
+  cd ../..
   for i in $(seq 1 120); do curl -sf -o /dev/null "http://127.0.0.1:8787/stats?layout=1" && return 0; sleep 1; done
   echo "worker did not start"; exit 1
 }
 stop_worker() {
-  if [ -n "$WPID" ]; then kill -- -"$WPID" 2>/dev/null || kill "$WPID" 2>/dev/null || true; wait "$WPID" 2>/dev/null || true; WPID=""; fi
-  sleep 2
+  if [ -n "$WPID" ]; then kill -- -"$WPID" 2>/dev/null || true; wait "$WPID" 2>/dev/null || true; WPID=""; fi
+  for i in $(seq 1 20); do curl -s -o /dev/null http://127.0.0.1:8787/ || return 0; sleep 1; done
+  echo "worker still running after stop"; exit 1
 }
 trap stop_worker EXIT
 

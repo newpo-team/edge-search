@@ -26,6 +26,18 @@ describe('sqlite storage', () => {
     expect((await ix.search({ q: 'zebra' })).total).toBe(8);
   });
 
+  it('rankWindow ranks only the most recent documents; sortScanLimit falls back to a window sort', async () => {
+    const ix = make(new DatabaseSync(':memory:'), { rankWindow: 2 });
+    await ix.upsert(products);
+    const r = await ix.search({ q: 'video' });
+    expect(r.hits.map((h) => h.id).sort()).toEqual(['kling']);
+    const small = make(new DatabaseSync(':memory:'), { window: 2, sortScanLimit: 2 });
+    await small.upsert(products);
+    const s = await small.search({ q: 'video', sort: [{ field: 'rank' }] });
+    expect(s.meta?.sortExact).toBe(false);
+    expect(s.hits.length).toBeGreaterThan(0);
+  });
+
   it('exports every document in insertion order', async () => {
     const ix = make(new DatabaseSync(':memory:'));
     await ix.upsert(products);

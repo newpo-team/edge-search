@@ -16,7 +16,7 @@
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "relevance": "node --no-warnings --experimental-strip-types bench/relevance/run.ts",
+    "relevance": "tsx bench/relevance/run.ts",
     "check": "pnpm typecheck && pnpm lint && pnpm format:check && pnpm test"
   },
   "devDependencies": {

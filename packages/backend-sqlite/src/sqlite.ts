@@ -87,6 +87,18 @@ export interface SqliteIndexOptions<D extends Doc = Doc> {
   indexSortable?: boolean | readonly string[];
   /** Matches examined for counts / facets / sorted narrow queries (default 1,000). Rows read scale with it. */
   window?: number;
+  /**
+   * Relevance-rank only matches among the most recent `rankWindow` documents (by insertion order). FTS5 scores every
+   * match of a query, so latency grows with the match count (≈ 2 µs per match); a window bounds it for very large
+   * shards at the cost of never ranking older documents for that query. Default: no window (exhaustive).
+   */
+  rankWindow?: number;
+  /**
+   * Broad sorted queries (more matches than `window`) are sorted exactly when the estimated match count is at most
+   * this (default 100,000; rows read ≈ 2 × matches). Above it, results are sorted within the window — the most
+   * recently inserted matches — and `meta.sortExact` is false.
+   */
+  sortScanLimit?: number;
   /** Target size of one write statement's JSON payload in bytes (default 256 KiB; D1 allows 2 MB per value). */
   batchBytes?: number;
   /** Max documents per write statement (default 500). */
@@ -147,6 +159,8 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
       prefixIndex: o.prefixIndex ?? [3],
       indexSortable: o.indexSortable ?? true,
       window: Math.max(10, Math.floor(o.window ?? 1000)),
+      sortScanLimit: Math.max(0, Math.floor(o.sortScanLimit ?? 100_000)),
+      rankWindow: Math.max(0, Math.floor(o.rankWindow ?? 0)),
       batchBytes: Math.min(1_800_000, o.batchBytes ?? 256 * 1024),
       batchDocs: Math.max(1, o.batchDocs ?? 500),
       chunksPerTrip: Math.max(1, o.chunksPerTrip ?? 4),
@@ -556,10 +570,14 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
       plan = this.plan(ctx, exp);
       out = plan.read(await run(plan.statements));
     }
-    // A broad sorted query: the window was too small to sort exactly; walk the sort index instead.
+    // A broad sorted query: the window held only part of the matches. Sort all of them when affordable;
+    // otherwise keep the window's order (approximate: the most recent matches, sorted).
+    let sortExact = true;
     if (out.needsBroadSort) {
-      const broad = this.broadSortPlan(ctx, exp);
-      out = { ...out, ...broad.read(await run(broad.statements)) };
+      if (out.total <= this.opts.sortScanLimit) {
+        const broad = this.broadSortPlan(ctx, exp);
+        out = { ...out, ...broad.read(await run(broad.statements)) };
+      } else sortExact = false;
     }
 
     const matcher = makeMatcher(exp.matchTerms, exp.prefixes);
@@ -589,7 +607,13 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
       cursor: last && out.hasMore ? encodeCursor(key, last.cursor) : null,
       took: ms(now() - t0),
       version: out.version,
-      meta: { rowsRead: stats.rowsRead, statements: stats.statements, roundTrips: stats.trips, ...(ctx.mode === 'or' ? { fallback: true } : {}) },
+      meta: {
+        rowsRead: stats.rowsRead,
+        statements: stats.statements,
+        roundTrips: stats.trips,
+        ...(ctx.mode === 'or' ? { fallback: true } : {}),
+        ...(sortExact ? {} : { sortExact: false }),
+      },
     };
     if (exp.corrections.size) response.suggestion = this.suggestion(parsed, exp.corrections);
     this.version = out.version;
@@ -711,7 +735,9 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
         matchTerms.add(w);
         if (t.prefix && w !== base && !fixed) out.push(ftsQuote(w));
         else if (t.prefix) {
-          out.push(`${ftsQuote(w)}*`);
+          // Exact term and its completions as separate phrases: BM25 then counts an exact match twice, so
+          // "engineer" outranks "engineering" for a query still being typed.
+          out.push(ftsQuote(w), `${ftsQuote(w)}*`);
           prefixes.push(w);
         } else out.push(ftsQuote(w));
       }
@@ -867,11 +893,12 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
       const cur = ctx.after ? `AND (f.rank > ? OR (f.rank = ? AND f.rowid > ?))` : '';
       const curP = ctx.after ? [ctx.after.s ?? 0, ctx.after.s ?? 0, ctx.after.r] : [];
       const from = hasRange ? `${l.fts} f CROSS JOIN ${l.docs} d2 ON d2.rid = f.rowid` : `${l.fts} f`;
+      const rw = this.opts.rankWindow > 0 ? `AND f.rowid > (SELECT max(rid) FROM ${l.docs}) - ?` : '';
       hitsSql =
         `SELECT h.rid AS rid, h.rank AS rank, ${bodyCols} FROM (SELECT f.rowid AS rid, f.rank AS rank FROM ${from} ` +
-        `WHERE ${l.fts} MATCH ? AND f.rank MATCH ? ${rs ? `AND ${rs}` : ''} ${cur} ORDER BY f.rank LIMIT ? OFFSET ?) h ` +
+        `WHERE ${l.fts} MATCH ? AND f.rank MATCH ? ${rw} ${rs ? `AND ${rs}` : ''} ${cur} ORDER BY f.rank LIMIT ? OFFSET ?) h ` +
         `JOIN ${l.docs} d ON d.rid = h.rid ORDER BY h.rank, h.rid`;
-      hp.push(m, this.weights(), ...rp, ...curP, take, skip);
+      hp.push(m, this.weights(), ...(rw ? [this.opts.rankWindow] : []), ...rp, ...curP, take, skip);
     } else {
       kind = 'rid';
       const cur = ctx.after ? ctx.after.r : 0;
@@ -965,42 +992,27 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
   }
 
   /**
-   * Exact sort for broad queries: walk docs in sort order (the first key's B-tree index when present), probing FTS5
-   * per row until the page is full. Ascending keys put nulls last, so the non-null and null parts run as two
-   * statements (each index-ordered) and are concatenated.
+   * Exact sort for broad queries: every match (FTS5 scan) joined to its sort columns, sorted. Rows read ≈ 2 × matches.
+   * (Walking the sort index and probing FTS5 per row looks cheaper on paper, but each FTS5 rowid probe re-reads the
+   * terms' doclists, which measured 100× slower.)
    */
   private broadSortPlan(ctx: QueryCtx, exp: Expansion): { statements: SqlStatement[]; read: (r: SqlResult[]) => Partial<PlanResult> } {
     const l = this.layout;
     const m = this.matchExpr(ctx, exp)!;
-    const sortCols = ctx.sort.map((k) => `d.${l.sortCols.get(k.field)!}`);
-    const sel = sortCols.map((c, i) => `${c} AS s${i}`).join(', ');
-    const first = sortCols[0]!;
-    const asc = ctx.sort[0]!.dir !== 'desc';
-    const want = (ctx.after ? 0 : ctx.offset) + ctx.limit + 1;
-    const part = (extra: string, order: string): SqlStatement => {
-      const p: unknown[] = [];
-      const rs = this.rangeSql(ctx.filters, 'd', p);
-      const cur = ctx.after ? this.sortCursorSql(ctx.sort, ctx.after, p) : '';
-      p.push(m, want);
-      const where = [rs, cur, extra, `EXISTS (SELECT 1 FROM ${l.fts} f WHERE ${l.fts} MATCH ? AND f.rowid = d.rid)`]
-        .filter(Boolean)
-        .join(' AND ');
-      return {
-        sql: `SELECT d.rid AS rid, d.id AS id, d.body AS body, ${sel} FROM ${l.docs} d WHERE ${where} ORDER BY ${order} LIMIT ?`,
-        params: p,
-      };
-    };
-    const rest = this.sortOrder(ctx.sort.slice(1)).replace(/^, /, '');
-    const statements = asc
-      ? [part(`${first} IS NOT NULL`, `${first}, ${rest}`), part(`${first} IS NULL`, rest)]
-      : [part('', this.sortOrder(ctx.sort))];
+    const sel = ctx.sort.map((k, i) => `d.${l.sortCols.get(k.field)!} AS s${i}`).join(', ');
+    const p: unknown[] = [m];
+    const rs = this.rangeSql(ctx.filters, 'd', p);
+    const cur = ctx.after ? this.sortCursorSql(ctx.sort, ctx.after, p) : '';
+    p.push(ctx.limit + 1, ctx.after ? 0 : ctx.offset);
+    const where = [`d.rid IN (SELECT rowid FROM ${l.fts} WHERE ${l.fts} MATCH ?)`, rs, cur].filter(Boolean).join(' AND ');
+    const sql = `SELECT d.rid AS rid, d.id AS id, d.body AS body, ${sel} FROM ${l.docs} d WHERE ${where} ORDER BY ${this.sortOrder(ctx.sort)} LIMIT ? OFFSET ?`;
     return {
-      statements,
+      statements: [{ sql, params: p }],
       read: (res) => {
-        const all = res.flatMap((r) => r.rows).slice(ctx.after ? 0 : ctx.offset);
+        const hitRows = res[0]!.rows;
         return {
-          hasMore: all.length > ctx.limit,
-          rows: all.slice(0, ctx.limit).map((x) => {
+          hasMore: hitRows.length > ctx.limit,
+          rows: hitRows.slice(0, ctx.limit).map((x) => {
             const sv = ctx.sort.map((_, i) => (x[`s${i}`] ?? null) as number | string | null);
             return { id: String(x.id), body: x.body, score: 0, sort: sv, cursor: { r: Number(x.rid), v: sv } };
           }),
