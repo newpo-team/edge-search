@@ -158,7 +158,7 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
     this.opts = {
       prefixIndex: o.prefixIndex ?? [3],
       indexSortable: o.indexSortable ?? true,
-      window: Math.max(10, Math.floor(o.window ?? 1000)),
+      window: Math.max(1, Math.floor(o.window ?? 1000)),
       sortScanLimit: Math.max(0, Math.floor(o.sortScanLimit ?? 100_000)),
       rankWindow: Math.max(0, Math.floor(o.rankWindow ?? 0)),
       batchBytes: Math.min(1_800_000, o.batchBytes ?? 256 * 1024),
