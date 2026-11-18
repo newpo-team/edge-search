@@ -31,7 +31,9 @@ stop_worker() {
 }
 trap stop_worker EXIT
 
+warm() { for p in ${1//,/ }; do cat "$p" > /dev/null; done; } # page cache: same state for every run (slow disks)
 measure() { # layout label
+  case $1 in 1) warm "$L1" ;; 2) warm "$L2" ;; 4) warm "$L4" ;; esac
   start_worker
   npx tsx bench/run.ts --layout "$1" --queries --reps "$REPS" --out "$OUT/$2.json" > /dev/null
   echo "measured $2"
