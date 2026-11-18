@@ -6,7 +6,7 @@
  *   for (const job of jobs({ seed: 1, count: 1_000_000 })) …
  */
 
-export interface Job {
+export type Job = {
   id: string;
   title: string;
   company: string;
@@ -24,7 +24,7 @@ export interface Job {
   /** Days since 2020-01-01. */
   posted_day: number;
   visa_sponsor: boolean;
-}
+};
 
 /** mulberry32: tiny, fast, good-enough PRNG. */
 export function rng(seed: number): () => number {

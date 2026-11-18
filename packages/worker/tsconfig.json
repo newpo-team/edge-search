@@ -1,0 +1,16 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "types": ["@cloudflare/workers-types", "@cloudflare/vitest-pool-workers/types"],
+    "allowImportingTsExtensions": true,
+    "paths": {
+      "@edge-search/core": ["../core/src/index.ts"],
+      "@edge-search/core/testing": ["../core/testing/contract.ts"],
+      "@edge-search/memory": ["../backend-memory/src/index.ts"],
+      "@edge-search/sqlite": ["../backend-sqlite/src/index.ts"],
+      "@edge-search/sharded": ["../backend-sharded/src/index.ts"]
+    }
+  },
+  "include": ["src", "test"]
+}

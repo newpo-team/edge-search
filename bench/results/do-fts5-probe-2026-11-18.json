@@ -1,0 +1,132 @@
+{
+    "fts5": {
+        "ok": true,
+        "rows": [],
+        "rowsRead": 1,
+        "rowsWritten": 2
+    },
+    "fts5vocab": {
+        "ok": true,
+        "rows": [],
+        "rowsRead": 1,
+        "rowsWritten": 2
+    },
+    "trigram": {
+        "ok": true,
+        "rows": [],
+        "rowsRead": 1,
+        "rowsWritten": 2
+    },
+    "insert": {
+        "ok": true,
+        "rows": [],
+        "rowsRead": 2000,
+        "rowsWritten": 2000
+    },
+    "match_rank": {
+        "ok": true,
+        "rows": [
+            {
+                "rowid": 3,
+                "rank": -3.1742792892306433
+            },
+            {
+                "rowid": 10,
+                "rank": -3.1742792892306433
+            },
+            {
+                "rowid": 17,
+                "rank": -3.1742792892306433
+            }
+        ],
+        "rowsRead": 4,
+        "rowsWritten": 0
+    },
+    "count_all": {
+        "ok": true,
+        "rows": [
+            {
+                "n": 2000
+            }
+        ],
+        "rowsRead": 2000,
+        "rowsWritten": 0
+    },
+    "window": {
+        "ok": true,
+        "rows": [
+            {
+                "n": 100
+            }
+        ],
+        "rowsRead": 99,
+        "rowsWritten": 0
+    },
+    "kw_not": {
+        "ok": true,
+        "rows": [
+            {
+                "n": 1333
+            }
+        ],
+        "rowsRead": 1333,
+        "rowsWritten": 0
+    },
+    "vocab": {
+        "ok": true,
+        "rows": [
+            {
+                "term": "senior",
+                "doc": 2000
+            }
+        ],
+        "rowsRead": 1,
+        "rowsWritten": 0
+    },
+    "delete": {
+        "ok": true,
+        "rows": [],
+        "rowsRead": 0,
+        "rowsWritten": 1
+    },
+    "trigram_insert": {
+        "ok": true,
+        "rows": [],
+        "rowsRead": 0,
+        "rowsWritten": 2
+    },
+    "trigram_match": {
+        "ok": true,
+        "rows": [
+            {
+                "term": "engineer"
+            },
+            {
+                "term": "engine"
+            }
+        ],
+        "rowsRead": 2,
+        "rowsWritten": 0
+    },
+    "json_arrow": {
+        "ok": true,
+        "rows": [
+            {
+                "x": 2
+            }
+        ],
+        "rowsRead": 0,
+        "rowsWritten": 0
+    },
+    "materialized_cte": {
+        "ok": true,
+        "rows": [
+            {
+                "a": 1
+            }
+        ],
+        "rowsRead": 1,
+        "rowsWritten": 0
+    },
+    "databaseSize": 188416
+}

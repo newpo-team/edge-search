@@ -41,8 +41,8 @@ export interface TextOptions {
 
 /** Describes the documents an index holds and how each field is used. */
 export interface SearchSchema<D extends Doc = Doc> {
-  /** Field holding the document's unique id (any scalar; stringified). */
-  id: keyof D & string;
+  /** Field holding the document's unique id (any scalar; stringified). Autocompletes the document's keys. */
+  id: Extract<keyof D, string> | (string & {});
   /**
    * Full-text fields and their weights. Order matters: the FIRST field is the "head" (name / title) and gets an extra
    * boost in backends that support it when the whole query matches it exactly or as a leading phrase.
