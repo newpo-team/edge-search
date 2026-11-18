@@ -3,7 +3,25 @@
   "compilerOptions": {
     "outDir": "dist",
     "rootDir": "src",
-    "types": ["@cloudflare/workers-types"]
+    "types": [
+      "@cloudflare/workers-types"
+    ],
+    "paths": {
+      "@edge-search/core": [
+        "../core/dist/index.d.ts"
+      ],
+      "@edge-search/memory": [
+        "../backend-memory/dist/index.d.ts"
+      ],
+      "@edge-search/sqlite": [
+        "../backend-sqlite/dist/index.d.ts"
+      ],
+      "@edge-search/sharded": [
+        "../backend-sharded/dist/index.d.ts"
+      ]
+    }
   },
-  "include": ["src"]
+  "include": [
+    "src"
+  ]
 }

@@ -94,8 +94,13 @@ export interface SqliteIndexOptions<D extends Doc = Doc> {
    */
   rankWindow?: number;
   /**
+   * Shortest last word that is prefix-completed (default 3). Shorter prefixes match a huge share of the vocabulary
+   * ("pr*" → product, principal, preferred, …) and make ranking expensive on large shards; they match exactly instead.
+   */
+  minPrefixLength?: number;
+  /**
    * Broad sorted queries (more matches than `window`) are sorted exactly when the estimated match count is at most
-   * this (default 100,000; rows read ≈ 2 × matches). Above it, results are sorted within the window — the most
+   * this (default 20,000; rows read ≈ 2–3 × matches). Above it, results are sorted within the window — the most
    * recently inserted matches — and `meta.sortExact` is false.
    */
   sortScanLimit?: number;
@@ -159,8 +164,9 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
       prefixIndex: o.prefixIndex ?? [3],
       indexSortable: o.indexSortable ?? true,
       window: Math.max(1, Math.floor(o.window ?? 1000)),
-      sortScanLimit: Math.max(0, Math.floor(o.sortScanLimit ?? 100_000)),
+      sortScanLimit: Math.max(0, Math.floor(o.sortScanLimit ?? 20_000)),
       rankWindow: Math.max(0, Math.floor(o.rankWindow ?? 0)),
+      minPrefixLength: Math.max(1, Math.floor(o.minPrefixLength ?? 3)),
       batchBytes: Math.min(1_800_000, o.batchBytes ?? 256 * 1024),
       batchDocs: Math.max(1, o.batchDocs ?? 500),
       chunksPerTrip: Math.max(1, o.chunksPerTrip ?? 4),
@@ -736,13 +742,14 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
       }
       const base = t.terms[0]!;
       const fixed = corrections.get(base);
+      const prefix = t.prefix && (fixed ?? base).length >= this.opts.minPrefixLength;
       const words = [fixed ?? base, ...s.analyzer.synonyms(base)];
       if (fixed) words.push(...s.analyzer.synonyms(fixed));
       const out: string[] = [];
       for (const w of new Set(words)) {
         matchTerms.add(w);
-        if (t.prefix && w !== base && !fixed) out.push(ftsQuote(w));
-        else if (t.prefix) {
+        if (prefix && w !== base && !fixed) out.push(ftsQuote(w));
+        else if (prefix) {
           // Exact term and its completions as separate phrases: BM25 then counts an exact match twice, so
           // "engineer" outranks "engineering" for a query still being typed.
           out.push(ftsQuote(w), `${ftsQuote(w)}*`);

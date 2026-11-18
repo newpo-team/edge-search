@@ -1,0 +1,3 @@
+- [ ] `pnpm check` passes (typecheck, lint, format, unit tests) and `pnpm test:workers` passes
+- [ ] New behaviour is covered by tests (backend behaviour: add it to the contract suite)
+- [ ] CHANGELOG.md updated under "Unreleased"

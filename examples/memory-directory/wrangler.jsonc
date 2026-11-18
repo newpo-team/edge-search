@@ -1,0 +1,7 @@
+{
+  "name": "example-memory-directory",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-08-15",
+  "d1_databases": [{ "binding": "DB", "database_name": "directory", "database_id": "<id>" }],
+  "r2_buckets": [{ "binding": "SNAPSHOTS", "bucket_name": "directory-search" }],
+}

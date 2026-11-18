@@ -1,0 +1,14 @@
+{
+  "name": "@edge-search/example-memory-directory",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@edge-search/core": "workspace:^",
+    "@edge-search/memory": "workspace:^"
+  }
+}

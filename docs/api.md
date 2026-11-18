@@ -1,0 +1,236 @@
+# API reference
+
+Every backend implements the same `SearchIndex` interface from `@edge-search/core`. Types are exported from each
+package's entry point and documented with TSDoc in the sources (`packages/core/src/types.ts` is the canonical
+reference).
+
+- [Schema](#schema)
+- [SearchIndex](#searchindex)
+- [SearchRequest](#searchrequest)
+- [Query syntax](#query-syntax)
+- [Filters](#filters)
+- [SearchResponse](#searchresponse)
+- [Backends](#backends): [memory](#edge-searchmemory) · [sqlite](#edge-searchsqlite) · [sharded](#edge-searchsharded) ·
+  [worker](#edge-searchworker)
+- [Text helpers](#text-helpers)
+- [Errors](#errors)
+
+## Schema
+
+```ts
+import type { SearchSchema } from '@edge-search/core';
+
+type Job = {
+  id: string;
+  title: string;
+  company: string;
+  skills: string[];
+  description: string;
+  state: string;
+  salary_max: number;
+  posted_day: number;
+};
+
+const schema: SearchSchema<Job> = {
+  id: 'id',
+  // Text fields and weights. Order matters: the first field is the "head" (memory backend: whole-query bonus).
+  fields: { title: { weight: 6 }, company: { weight: 4 }, skills: { weight: 2 }, description: { weight: 1 } },
+  filterable: ['state', 'company'], // keyword filters (exact match, string | number | boolean | arrays)
+  facets: ['state', 'company'], // value counts
+  sortable: ['salary_max', 'posted_day'], // sort keys and range filters
+  stored: undefined, // fields returned in hit.doc (default: whole document)
+  text: { stopWords: undefined, stemming: true, cjk: 'words', synonyms: { js: ['javascript'] } },
+};
+```
+
+| Key          | Meaning                                                                                                                                                                   |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`         | Field holding the unique id (any scalar, stringified).                                                                                                                    |
+| `fields`     | Full-text fields → `{ weight }` (default 1, must be > 0).                                                                                                                 |
+| `filterable` | Fields usable in keyword `filters`.                                                                                                                                       |
+| `facets`     | Fields whose value counts can be requested.                                                                                                                               |
+| `sortable`   | Fields usable in `sort` and range filters (`gte` …). Numbers or strings.                                                                                                  |
+| `stored`     | Fields kept for `hit.doc` (default all). Text fields left out can't be highlighted (and the sqlite backend can't `reindex()` without them). Facet fields are always kept. |
+| `text`       | Analyzer options — see [Text helpers](#text-helpers). Changing them (except synonyms) requires a reindex.                                                                 |
+
+Use a `type` alias (or extend `Doc`) for your document type: TypeScript `interface`s don't satisfy
+`Record<string, unknown>`.
+
+## SearchIndex
+
+```ts
+interface SearchIndex<D> {
+  readonly backend: 'memory' | 'sqlite' | 'sharded' | string;
+  readonly name: string;
+  readonly schema: SearchSchema<D>;
+  readonly version: string; // data version that answered the last request
+  upsert(docs: Iterable<D>): Promise<WriteResult>; // insert or replace by id (last wins within a call)
+  remove(ids: Iterable<string>): Promise<WriteResult>; // unknown ids are ignored
+  get(ids: readonly string[]): Promise<D[]>; // stored documents, missing ids skipped
+  search(req?: SearchRequest): Promise<SearchResponse<D>>;
+  count(): Promise<number>;
+  snapshot?(): Promise<string | null>; // memory: write the R2 snapshot
+}
+// WriteResult = { count, rowsWritten?, rowsRead? }   (sqlite reports D1 / DO billing counters)
+```
+
+## SearchRequest
+
+| Field        | Default   | Meaning                                                                                               |
+| ------------ | --------- | ----------------------------------------------------------------------------------------------------- |
+| `q`          | `''`      | Query text ([syntax](#query-syntax)). Empty = every document passing the filters.                     |
+| `filters`    | —         | `field → condition` ([filters](#filters)). Conditions on different fields are ANDed.                  |
+| `facets`     | —         | Facet fields to count over the matched set (not just the page).                                       |
+| `facetLimit` | 30        | Max values per facet.                                                                                 |
+| `sort`       | relevance | `[{ field, dir?: 'asc' \| 'desc' }]`, tie-breakers in order. Nulls sort last in both directions.      |
+| `page`       | 1         | 1-based; clamped to the last page.                                                                    |
+| `limit`      | 20        | 1 … 1000.                                                                                             |
+| `cursor`     | —         | From a previous response: the next page, stable under concurrent writes, at any depth.                |
+| `fuzzy`      | true      | Typo tolerance: 1 edit for 4–7 letter words, 2 from 8 letters, none below 4; first letter must match. |
+| `prefix`     | true      | Complete the last word (search-as-you-type). Send `false` for submitted searches — it is cheaper.     |
+| `highlight`  | false     | `true` or `{ fields, pre, post, escapeHtml, snippetWords, ellipsis }` → `hit.highlights`.             |
+| `matches`    | false     | `hit.matches`: field → matched index terms.                                                           |
+| `fields`     | all       | Project `hit.doc` to these fields; `[]` returns no document.                                          |
+| `timeoutMs`  | 5000      | Sharded: per-shard time limit (partial results after it).                                             |
+| `hitCursors` | false     | Attach `hit.cursor` (resume after this hit) — used by the sharded backend.                            |
+
+## Query syntax
+
+| Input                | Meaning                                                                                                                                  |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `senior engineer`    | Both words must match (any text field). If nothing matches every word, documents matching the most words are returned (`meta.fallback`). |
+| `"machine learning"` | Words adjacent and in order.                                                                                                             |
+| `-intern`            | Exclude documents containing the word (or `-"part time"`).                                                                               |
+| `eng` (last word)    | Prefix-completed unless the query ends with a space or `prefix: false`.                                                                  |
+| `full-time`          | A word that splits into several terms is a phrase.                                                                                       |
+
+Stop words are ignored; a query made only of stop words returns nothing. Parsing never throws.
+
+## Filters
+
+```ts
+filters: {
+  state: 'CA',                         // equals
+  tags: ['remote', 'senior'],          // has ALL of these
+  company: { any: ['Acme', 'Globex'] },// has at least one
+  employment_type: { not: ['Internship'] },
+  salary_max: { gte: 150000, lt: 300000 }, // range: sortable fields only
+  posted_day: 2400,                    // equality on a sortable-only field = range gte/lte
+  remote: undefined,                   // ignored (handy for optional UI filters)
+}
+```
+
+A condition on a field not declared `filterable` (or `sortable` for ranges) throws `not_filterable` /
+`not_sortable` — a typo never silently matches everything. Empty value lists mean "no constraint".
+
+## SearchResponse
+
+```ts
+{
+  hits: [{ id, score, doc?, highlights?, matches?, sort?, cursor? }],
+  facets: { state: { CA: 120, NY: 80 } },  // values in descending count order
+  total: 1234,
+  totalExact: true,    // false: total is an estimate (sqlite: more matches than the window)
+  facetsExact: true,   // false: counts extrapolated from a sample, or precomputed (refreshStats)
+  page: 1, pages: 62, limit: 20,
+  cursor: 'c1.…' | null,
+  took: 12.5,          // ms inside the backend
+  version: '1750',
+  suggestion?: 'registered nurse',  // "did you mean" when typos were corrected
+  partial?: true,      // sharded: a shard failed or timed out
+  meta?: { rowsRead, statements, roundTrips, fallback?, sortExact?, shards? },
+}
+```
+
+`score` is only comparable within one response. With a `cursor`, `page` is 0 on the sqlite and sharded backends.
+
+## Backends
+
+### `@edge-search/memory`
+
+```ts
+import { MemoryIndex, openMemoryIndex } from '@edge-search/memory';
+
+const ix = new MemoryIndex(name, schema, version, docs?, store?); // direct use
+const ix2 = await openMemoryIndex({ version, store: env.BUCKET, load: () => loadAll(), waitUntil }, name, schema);
+ix.searchSync(req);   // synchronous search
+ix.toSnapshot();      // JSON snapshot; MemoryIndex.fromSnapshot(schema, snap)
+await ix.snapshot();  // writes <name>/<version>/memory.json.gz to the store
+```
+
+`openMemoryIndex` keeps one index per name in the isolate: same version → same object; new version → loads the
+snapshot from R2, or builds from `load()` and writes the snapshot. Concurrent first calls share one load.
+
+### `@edge-search/sqlite`
+
+```ts
+import { SqliteIndex, d1Driver, durableObjectDriver } from '@edge-search/sqlite';
+import { nodeDriver } from '@edge-search/sqlite/node'; // tests / offline builds
+
+const ix = new SqliteIndex({ driver: d1Driver(env.DB), name: 'jobs', schema, ...options });
+await ix.ready();           // create / migrate tables (called implicitly)
+await ix.refreshTerms();    // typo vocabulary (cron)
+await ix.refreshStats();    // whole-index facet counts (cron)
+await ix.stats();           // { docs, version, bytes, terms, facetsAt, termsAt }
+await ix.reindex();         // re-tokenize from stored bodies
+for await (const page of ix.export()) …  // all stored documents
+```
+
+| Option                                       | Default           | Meaning                                                                                                   |
+| -------------------------------------------- | ----------------- | --------------------------------------------------------------------------------------------------------- |
+| `driver`                                     | —                 | `d1Driver(db or db.withSession())`, `durableObjectDriver(ctx.storage)`, `nodeDriver(new DatabaseSync())`. |
+| `name`                                       | —                 | Table prefix (`[A-Za-z][A-Za-z0-9_]*`); several indexes can share a database.                             |
+| `window`                                     | 1000              | Matches examined for counts / facets. Rows read per query scale with it.                                  |
+| `prefixIndex`                                | `[3]`             | FTS5 prefix indexes; `[2, 3]` faster 2-letter prefixes, `false` smallest index.                           |
+| `minPrefixLength`                            | 3                 | Shortest last word that is prefix-completed.                                                              |
+| `indexSortable`                              | true              | B-tree index per sortable field (+1 row written per document each).                                       |
+| `sortScanLimit`                              | 20000             | Broad sorted queries are exact up to this many (estimated) matches; above, sorted within the window.      |
+| `rankWindow`                                 | 0 (off)           | Rank only matches among the most recent N documents (bounds latency on very large shards).                |
+| `batchBytes` / `batchDocs` / `chunksPerTrip` | 256 KiB / 500 / 4 | Write batching (one JSON parameter per statement; D1 allows 2 MB per value).                              |
+| `onSchemaChange`                             | `'throw'`         | `'reindex'` re-tokenizes every document when text / filterable fields change.                             |
+
+### `@edge-search/sharded`
+
+```ts
+import { ShardedIndex } from '@edge-search/sharded';
+const ix = new ShardedIndex({
+  name,
+  schema,
+  shards: [a, b, c, d],
+  timeoutMs: 5000,
+  merge: 'score' | 'rrf',
+  allowPartial: true,
+});
+ix.shardOf(id); // routing: hash53(id) mod N — never reorder shards
+```
+
+Shards are any objects with `upsert / remove / get / search / count` (local indexes or RPC stubs). Page × limit is
+capped at 1000 — use cursors for deeper paging.
+
+### `@edge-search/worker`
+
+A deployable Worker. See [`packages/worker/wrangler.example.jsonc`](../packages/worker/wrangler.example.jsonc) and
+[docs/worker.md](worker.md) for the HTTP API, auth, RPC, ingestion and exports.
+
+## Text helpers
+
+`createAnalyzer(textOptions)` returns `{ terms(text), words(text), term(token), synonyms(term) }`; `tokenize(text)` uses
+the default analyzer. Rules: Unicode letters/digits form words; lower-cased, accents stripped (NFKD); Chinese, Japanese,
+Thai, Lao, Khmer and Myanmar runs are segmented with `Intl.Segmenter` (`cjk: 'bigrams'` for overlapping pairs
+instead); a short English stop-word list (`DEFAULT_STOP_WORDS`, `stopWords: false` keeps all); light plural stemming
+(`stemming: false` turns it off). Also exported: `normalize`, `stem`, `boundedDistance`, `typoBudget`,
+`bestCorrection`, `surfaceForm`, `highlight`, `parseQuery`, `normalizeFilters`, `encodeCursor` / `decodeCursor`,
+`mergeFacets`, `reciprocalRankFusion`, `shardOf`, `hash53`, `gzip` / `gunzip`, `readNdjson`.
+
+## Errors
+
+All validation errors are `SearchError` with a stable `code`:
+
+| code                                              | HTTP (worker) | when                                           |
+| ------------------------------------------------- | ------------- | ---------------------------------------------- |
+| `invalid_request`, `invalid_cursor`               | 400           | malformed request / cursor from another query  |
+| `not_filterable`, `not_sortable`, `not_facetable` | 400           | field not declared for that use                |
+| `invalid_schema`                                  | 500           | schema rejected at construction                |
+| `schema_mismatch`                                 | 409           | stored index built with an incompatible schema |
+| `too_large`                                       | 413           | document or request too large                  |
+| `backend_error`                                   | 502           | storage failure                                |

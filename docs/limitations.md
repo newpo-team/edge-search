@@ -1,0 +1,55 @@
+# Limitations
+
+Known limits and trade-offs, by backend. Most are deliberate — each one keeps cost per query bounded.
+
+## All backends
+
+- **Language support**: one analyzer per index. Stop words and stemming are English (light plural folding only — no
+  Porter stemming, so `running` ≠ `run`). Other languages work with `stopWords: false, stemming: false`; scripts
+  without spaces are segmented with `Intl.Segmenter` (dictionary quality varies; `cjk: 'bigrams'` trades index size for
+  recall). Words like `C++`, `C#`, `.NET` lose their symbols (`c`, `net`) — add synonyms or a normalized keyword field.
+- **Typos**: the first letter must be right; ≤ 2 edits; words under 4 letters are never corrected.
+- **Synonyms**: single-word ↔ single-word, applied at query time.
+- **Phrases** in arrays: array values are joined, so a phrase can match across two adjacent values.
+- **Sorting** compares strings by code unit (case-sensitive); store a lower-cased copy for case-insensitive order.
+- **No disjunctive facets** (counts that ignore the facet's own filter) — run a second request without that filter.
+- **No geo search** yet (filter on a geohash prefix keyword field as a workaround).
+
+## memory
+
+- Everything in isolate memory (128 MB per isolate): size by snapshot, ≤ ~5–10 MB gzipped.
+- Writes rebuild the whole index on the next search — batch them; publish by bumping the data version.
+
+## sqlite (D1 / Durable Object)
+
+- **10 GB per database / object.** The benchmark job posting (≈ 920 B of JSON) takes ≈ 1.8 KB with the default
+  prefix index — ≈ 5.5M documents at the limit. Use `stored` to keep long fields out of the body when you don't need
+  them returned or highlighted, `prefixIndex: false` to save ≈ 18%, or shard.
+- **Relevance latency grows with the match count**: FTS5 scores every match (≈ 2 µs each). Broad queries on a
+  multi-million-document shard take hundreds of milliseconds; shard, or set `rankWindow`.
+- **Approximate counts beyond the window**: `total` is extrapolated and facet counts are scaled when a query matches
+  more than `window` documents (flags `totalExact` / `facetsExact`). Raise `window` for exactness at a cost in rows
+  read.
+- **Sorted broad queries**: exact up to `sortScanLimit` matches (rows read ≈ 2–3 × matches), sorted within the window
+  beyond it (`meta.sortExact: false`).
+- **No head-field bonus** (exact name match) as in the memory backend; FTS5 BM25 uses whole-row length
+  normalization. Relevance on the judged set is on par with the memory backend (see relevance.md).
+- **Prefixes shorter than `minPrefixLength` (3)** match whole words only.
+- **Keyword filter tokens are 53-bit hashes**: a collision between two values of the same field is possible in
+  theory (≈ 10⁻⁶ for 100k distinct values).
+- **Typo correction needs `refreshTerms()`** for best results (otherwise it scans the live vocabulary, bounded at 20k
+  terms per letter); new words are corrected after the next refresh.
+- **D1 limits** apply per statement: 30 s, 2 MB per bound value, 100 KB of SQL. The backend's write chunks and
+  maintenance jobs are sized for them.
+
+## sharded
+
+- Page × limit ≤ 1000 (use cursors to go deeper).
+- Scores use per-shard statistics (see sharding.md). Ties are broken by shard, not insertion order.
+- Changing the number of shards needs a backfill (doubling moves half of each shard).
+
+## worker
+
+- Memory indexes are read-only through the API (rebuilt from their R2 source).
+- No per-key index scoping or rate limiting yet (put the worker behind Cloudflare rate limiting rules if exposed
+  publicly).

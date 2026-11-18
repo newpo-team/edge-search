@@ -1,0 +1,7 @@
+{
+  "name": "example-d1-jobs",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-08-15",
+  "d1_databases": [{ "binding": "JOBS", "database_name": "jobs-search", "database_id": "<id>" }],
+  "triggers": { "crons": ["30 3 * * *"] },
+}

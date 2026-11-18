@@ -22,6 +22,7 @@ const LAYOUTS: Record<string, string[]> = {
 };
 
 let rankWindow = 0;
+let overrides: Record<string, number> = {};
 
 function shards(env: Env, layout: string): SqliteIndex[] {
   const names = LAYOUTS[layout];
@@ -29,7 +30,7 @@ function shards(env: Env, layout: string): SqliteIndex[] {
   return names.map((b) => {
     const db = env[b] as D1Like | undefined;
     if (!db) throw new Error(`binding ${b} missing`);
-    return new SqliteIndex({ driver: d1Driver(db), name: 'jobs', schema: jobSchema, window: 1000, rankWindow });
+    return new SqliteIndex({ driver: d1Driver(db), name: 'jobs', schema: jobSchema, window: 1000, rankWindow, ...overrides });
   });
 }
 
@@ -37,7 +38,7 @@ const cache = new Map<string, { ix: SearchIndex<Doc>; parts: SqliteIndex[] }>();
 
 /** One index object per layout and isolate (as the real search Worker keeps them). */
 function index(env: Env, layout: string): { ix: SearchIndex<Doc>; parts: SqliteIndex[] } {
-  const key = `${layout}:${rankWindow}`;
+  const key = `${layout}:${rankWindow}:${JSON.stringify(overrides)}`;
   const hit = cache.get(key);
   if (hit) return hit;
   const parts = shards(env, layout);
@@ -54,6 +55,7 @@ export default {
       return new Response('unauthorized', { status: 401 });
     const layout = url.searchParams.get('layout') ?? '1';
     rankWindow = Number(url.searchParams.get('rankWindow') ?? 0);
+    overrides = JSON.parse(url.searchParams.get('opts') ?? '{}') as Record<string, number>;
     const t0 = Date.now();
     try {
       if (url.pathname === '/load' && req.method === 'POST') {
