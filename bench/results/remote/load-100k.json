@@ -1,0 +1,12 @@
+{
+  "base": "https://es-bench-worker.q-1.workers.dev",
+  "layout": "1",
+  "at": "2026-11-18T05:38:12.255Z",
+  "load": {
+    "docs": 100000,
+    "seconds": 34.7,
+    "rowsWritten": 500830,
+    "rowsRead": 400830,
+    "rowsWrittenPerDoc": 5.008
+  }
+}

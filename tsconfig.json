@@ -2,25 +2,13 @@
   "extends": "./tsconfig.base.json",
   "compilerOptions": {
     "noEmit": true,
-    "types": [
-      "node"
-    ],
+    "types": ["node"],
     "paths": {
-      "@edge-search/core": [
-        "./packages/core/src/index.ts"
-      ],
-      "@edge-search/memory": [
-        "./packages/backend-memory/src/index.ts"
-      ],
-      "@edge-search/sqlite": [
-        "./packages/backend-sqlite/src/index.ts"
-      ],
-      "@edge-search/sqlite/node": [
-        "./packages/backend-sqlite/src/node.ts"
-      ],
-      "@edge-search/sharded": [
-        "./packages/backend-sharded/src/index.ts"
-      ]
+      "@edge-search/core": ["./packages/core/src/index.ts"],
+      "@edge-search/memory": ["./packages/backend-memory/src/index.ts"],
+      "@edge-search/sqlite": ["./packages/backend-sqlite/src/index.ts"],
+      "@edge-search/sqlite/node": ["./packages/backend-sqlite/src/node.ts"],
+      "@edge-search/sharded": ["./packages/backend-sharded/src/index.ts"]
     },
     "allowImportingTsExtensions": true
   },
@@ -32,8 +20,5 @@
     "bench",
     "vitest.config.ts"
   ],
-  "exclude": [
-    "**/dist",
-    "**/node_modules"
-  ]
+  "exclude": ["**/dist", "**/node_modules"]
 }

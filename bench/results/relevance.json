@@ -9,250 +9,145 @@
         "q": "software engineer",
         "note": "title intent",
         "ndcg10": 0.775,
-        "top": [
-          "se2",
-          "se5",
-          "x1",
-          "x2",
-          "x12"
-        ]
+        "top": ["se2", "se5", "x1", "x2", "x12"]
       },
       {
         "q": "senior software engineer backend",
         "note": "multi-word, exact title",
         "ndcg10": 0.861,
-        "top": [
-          "se1"
-        ]
+        "top": ["se1"]
       },
       {
         "q": "registered nurse",
         "note": "title intent vs passing mentions",
         "ndcg10": 1,
-        "top": [
-          "hc1",
-          "hc2",
-          "hc4",
-          "x5",
-          "x13"
-        ]
+        "top": ["hc1", "hc2", "hc4", "x5", "x13"]
       },
       {
         "q": "icu nurse",
         "note": "two fields",
         "ndcg10": 1,
-        "top": [
-          "hc3",
-          "hc1",
-          "hc5"
-        ]
+        "top": ["hc3", "hc1", "hc5"]
       },
       {
         "q": "data scientist",
         "note": "plural in distractor",
         "ndcg10": 1,
-        "top": [
-          "ds1",
-          "ds2",
-          "ds3",
-          "x2"
-        ]
+        "top": ["ds1", "ds2", "ds3", "x2"]
       },
       {
         "q": "mechanical engineer",
         "note": "not mechanic",
         "ndcg10": 1,
-        "top": [
-          "en1",
-          "en2",
-          "en4"
-        ]
+        "top": ["en1", "en2", "en4"]
       },
       {
         "q": "kubernetes",
         "note": "skill search",
         "ndcg10": 0.878,
-        "top": [
-          "x11",
-          "se7",
-          "se1",
-          "se6",
-          "x3"
-        ]
+        "top": ["x11", "se7", "se1", "se6", "x3"]
       },
       {
         "q": "terraform aws",
         "note": "skills",
         "ndcg10": 0.958,
-        "top": [
-          "se8",
-          "se7"
-        ]
+        "top": ["se8", "se7"]
       },
       {
         "q": "product manager",
         "note": "not project manager",
         "ndcg10": 0.934,
-        "top": [
-          "pm1",
-          "pm3",
-          "pm2",
-          "pm4"
-        ]
+        "top": ["pm1", "pm3", "pm2", "pm4"]
       },
       {
         "q": "financial analyst",
         "note": "title",
         "ndcg10": 0.968,
-        "top": [
-          "fi1",
-          "fi2",
-          "fi5"
-        ]
+        "top": ["fi1", "fi2", "fi5"]
       },
       {
         "q": "pharmacist",
         "note": "exact vs pharmacy technician",
         "ndcg10": 1,
-        "top": [
-          "hc7",
-          "hc8"
-        ]
+        "top": ["hc7", "hc8"]
       },
       {
         "q": "genomics",
         "note": "topic",
         "ndcg10": 1,
-        "top": [
-          "re1",
-          "re2",
-          "re4"
-        ]
+        "top": ["re1", "re2", "re4"]
       },
       {
         "q": "machine learning",
         "note": "phrase-like",
         "ndcg10": 1,
-        "top": [
-          "se6",
-          "re3",
-          "x4"
-        ]
+        "top": ["se6", "re3", "x4"]
       },
       {
         "q": "\"machine learning engineer\"",
         "note": "explicit phrase",
         "ndcg10": 1,
-        "top": [
-          "se6"
-        ]
+        "top": ["se6"]
       },
       {
         "q": "northwind",
         "note": "company name",
         "ndcg10": 1,
-        "top": [
-          "se1",
-          "se5",
-          "fi2",
-          "pm2",
-          "x2"
-        ]
+        "top": ["se1", "se5", "fi2", "pm2", "x2"]
       },
       {
         "q": "helix cloud devops",
         "note": "company + role",
         "ndcg10": 0.812,
-        "top": [
-          "se8",
-          "x6"
-        ]
+        "top": ["se8", "x6"]
       },
       {
         "q": "sofware enginer",
         "note": "two typos",
         "ndcg10": 0.86,
-        "top": [
-          "se2",
-          "x12",
-          "se5",
-          "se1",
-          "se3"
-        ]
+        "top": ["se2", "x12", "se5", "se1", "se3"]
       },
       {
         "q": "registred nurse",
         "note": "typo",
         "ndcg10": 0.883,
-        "top": [
-          "hc1",
-          "x5",
-          "x13",
-          "hc2",
-          "hc4"
-        ]
+        "top": ["hc1", "x5", "x13", "hc2", "hc4"]
       },
       {
         "q": "kubernets",
         "note": "typo in skill",
         "ndcg10": 0.878,
-        "top": [
-          "x11",
-          "se7",
-          "se1",
-          "se6",
-          "x3"
-        ]
+        "top": ["x11", "se7", "se1", "se6", "x3"]
       },
       {
         "q": "pharm",
         "note": "prefix (search-as-you-type)",
         "ndcg10": 1,
-        "top": [
-          "hc7",
-          "hc8"
-        ]
+        "top": ["hc7", "hc8"]
       },
       {
         "q": "physical ther",
         "note": "prefix last word",
         "ndcg10": 1,
-        "top": [
-          "hc6",
-          "hc9"
-        ]
+        "top": ["hc6", "hc9"]
       },
       {
         "q": "nurses",
         "note": "plural",
         "ndcg10": 0.732,
-        "top": [
-          "x5",
-          "x13",
-          "hc1",
-          "hc3",
-          "hc2"
-        ]
+        "top": ["x5", "x13", "hc1", "hc3", "hc2"]
       },
       {
         "q": "engineer -software",
         "note": "exclusion",
         "ndcg10": 0.632,
-        "top": [
-          "en4",
-          "x6",
-          "se8",
-          "se10",
-          "se11"
-        ]
+        "top": ["en4", "x6", "se8", "se10", "se11"]
       },
       {
         "q": "python quantitative trading",
         "note": "partial match fallback",
         "ndcg10": 0.861,
-        "top": [
-          "fi3"
-        ]
+        "top": ["fi3"]
       }
     ]
   },
@@ -266,250 +161,145 @@
         "q": "software engineer",
         "note": "title intent",
         "ndcg10": 0.815,
-        "top": [
-          "x12",
-          "se2",
-          "se1",
-          "se3",
-          "se5"
-        ]
+        "top": ["x12", "se2", "se1", "se3", "se5"]
       },
       {
         "q": "senior software engineer backend",
         "note": "multi-word, exact title",
         "ndcg10": 0.861,
-        "top": [
-          "se1"
-        ]
+        "top": ["se1"]
       },
       {
         "q": "registered nurse",
         "note": "title intent vs passing mentions",
         "ndcg10": 1,
-        "top": [
-          "hc2",
-          "hc4",
-          "hc1",
-          "x5",
-          "x13"
-        ]
+        "top": ["hc2", "hc4", "hc1", "x5", "x13"]
       },
       {
         "q": "icu nurse",
         "note": "two fields",
         "ndcg10": 1,
-        "top": [
-          "hc1",
-          "hc3",
-          "hc5"
-        ]
+        "top": ["hc1", "hc3", "hc5"]
       },
       {
         "q": "data scientist",
         "note": "plural in distractor",
         "ndcg10": 1,
-        "top": [
-          "ds1",
-          "ds2",
-          "ds3",
-          "x2"
-        ]
+        "top": ["ds1", "ds2", "ds3", "x2"]
       },
       {
         "q": "mechanical engineer",
         "note": "not mechanic",
         "ndcg10": 1,
-        "top": [
-          "en1",
-          "en2",
-          "en4"
-        ]
+        "top": ["en1", "en2", "en4"]
       },
       {
         "q": "kubernetes",
         "note": "skill search",
         "ndcg10": 0.878,
-        "top": [
-          "x11",
-          "se7",
-          "se6",
-          "se1",
-          "x3"
-        ]
+        "top": ["x11", "se7", "se6", "se1", "x3"]
       },
       {
         "q": "terraform aws",
         "note": "skills",
         "ndcg10": 0.958,
-        "top": [
-          "se8",
-          "se7"
-        ]
+        "top": ["se8", "se7"]
       },
       {
         "q": "product manager",
         "note": "not project manager",
         "ndcg10": 0.994,
-        "top": [
-          "pm1",
-          "pm2",
-          "pm4",
-          "pm3"
-        ]
+        "top": ["pm1", "pm2", "pm4", "pm3"]
       },
       {
         "q": "financial analyst",
         "note": "title",
         "ndcg10": 0.968,
-        "top": [
-          "fi1",
-          "fi2",
-          "fi5"
-        ]
+        "top": ["fi1", "fi2", "fi5"]
       },
       {
         "q": "pharmacist",
         "note": "exact vs pharmacy technician",
         "ndcg10": 1,
-        "top": [
-          "hc7",
-          "hc8"
-        ]
+        "top": ["hc7", "hc8"]
       },
       {
         "q": "genomics",
         "note": "topic",
         "ndcg10": 1,
-        "top": [
-          "re1",
-          "re4",
-          "re2"
-        ]
+        "top": ["re1", "re4", "re2"]
       },
       {
         "q": "machine learning",
         "note": "phrase-like",
         "ndcg10": 0.972,
-        "top": [
-          "se6",
-          "x4",
-          "re3"
-        ]
+        "top": ["se6", "x4", "re3"]
       },
       {
         "q": "\"machine learning engineer\"",
         "note": "explicit phrase",
         "ndcg10": 1,
-        "top": [
-          "se6"
-        ]
+        "top": ["se6"]
       },
       {
         "q": "northwind",
         "note": "company name",
         "ndcg10": 1,
-        "top": [
-          "x2",
-          "se5",
-          "fi2",
-          "pm2",
-          "se1"
-        ]
+        "top": ["x2", "se5", "fi2", "pm2", "se1"]
       },
       {
         "q": "helix cloud devops",
         "note": "company + role",
         "ndcg10": 0.812,
-        "top": [
-          "se8",
-          "x6"
-        ]
+        "top": ["se8", "x6"]
       },
       {
         "q": "sofware enginer",
         "note": "two typos",
         "ndcg10": 0.815,
-        "top": [
-          "x12",
-          "se2",
-          "se1",
-          "se3",
-          "se5"
-        ]
+        "top": ["x12", "se2", "se1", "se3", "se5"]
       },
       {
         "q": "registred nurse",
         "note": "typo",
         "ndcg10": 1,
-        "top": [
-          "hc2",
-          "hc4",
-          "hc1",
-          "x5",
-          "x13"
-        ]
+        "top": ["hc2", "hc4", "hc1", "x5", "x13"]
       },
       {
         "q": "kubernets",
         "note": "typo in skill",
         "ndcg10": 0.878,
-        "top": [
-          "x11",
-          "se7",
-          "se6",
-          "se1",
-          "x3"
-        ]
+        "top": ["x11", "se7", "se6", "se1", "x3"]
       },
       {
         "q": "pharm",
         "note": "prefix (search-as-you-type)",
         "ndcg10": 1,
-        "top": [
-          "hc8",
-          "hc7"
-        ]
+        "top": ["hc8", "hc7"]
       },
       {
         "q": "physical ther",
         "note": "prefix last word",
         "ndcg10": 1,
-        "top": [
-          "hc6",
-          "hc9"
-        ]
+        "top": ["hc6", "hc9"]
       },
       {
         "q": "nurses",
         "note": "plural",
         "ndcg10": 0.732,
-        "top": [
-          "x5",
-          "x13",
-          "hc2",
-          "hc3",
-          "hc4"
-        ]
+        "top": ["x5", "x13", "hc2", "hc3", "hc4"]
       },
       {
         "q": "engineer -software",
         "note": "exclusion",
         "ndcg10": 0.798,
-        "top": [
-          "en4",
-          "en1",
-          "x6",
-          "se10",
-          "se11"
-        ]
+        "top": ["en4", "en1", "x6", "se10", "se11"]
       },
       {
         "q": "python quantitative trading",
         "note": "partial match fallback",
         "ndcg10": 0.861,
-        "top": [
-          "fi3"
-        ]
+        "top": ["fi3"]
       }
     ]
   },
@@ -523,250 +313,145 @@
         "q": "software engineer",
         "note": "title intent",
         "ndcg10": 0.888,
-        "top": [
-          "se1",
-          "se3",
-          "se4",
-          "se5",
-          "x12"
-        ]
+        "top": ["se1", "se3", "se4", "se5", "x12"]
       },
       {
         "q": "senior software engineer backend",
         "note": "multi-word, exact title",
         "ndcg10": 0.861,
-        "top": [
-          "se1"
-        ]
+        "top": ["se1"]
       },
       {
         "q": "registered nurse",
         "note": "title intent vs passing mentions",
         "ndcg10": 0.974,
-        "top": [
-          "hc2",
-          "hc4",
-          "x5",
-          "hc1",
-          "x13"
-        ]
+        "top": ["hc2", "hc4", "x5", "hc1", "x13"]
       },
       {
         "q": "icu nurse",
         "note": "two fields",
         "ndcg10": 1,
-        "top": [
-          "hc3",
-          "hc1",
-          "hc5"
-        ]
+        "top": ["hc3", "hc1", "hc5"]
       },
       {
         "q": "data scientist",
         "note": "plural in distractor",
         "ndcg10": 0.994,
-        "top": [
-          "ds1",
-          "ds2",
-          "x2",
-          "ds3"
-        ]
+        "top": ["ds1", "ds2", "x2", "ds3"]
       },
       {
         "q": "mechanical engineer",
         "note": "not mechanic",
         "ndcg10": 1,
-        "top": [
-          "en1",
-          "en2",
-          "en4"
-        ]
+        "top": ["en1", "en2", "en4"]
       },
       {
         "q": "kubernetes",
         "note": "skill search",
         "ndcg10": 0.834,
-        "top": [
-          "se1",
-          "x11",
-          "se7",
-          "se6",
-          "x3"
-        ]
+        "top": ["se1", "x11", "se7", "se6", "x3"]
       },
       {
         "q": "terraform aws",
         "note": "skills",
         "ndcg10": 0.958,
-        "top": [
-          "se8",
-          "se7"
-        ]
+        "top": ["se8", "se7"]
       },
       {
         "q": "product manager",
         "note": "not project manager",
         "ndcg10": 0.934,
-        "top": [
-          "pm2",
-          "pm3",
-          "pm1",
-          "pm4"
-        ]
+        "top": ["pm2", "pm3", "pm1", "pm4"]
       },
       {
         "q": "financial analyst",
         "note": "title",
         "ndcg10": 0.968,
-        "top": [
-          "fi1",
-          "fi2",
-          "fi5"
-        ]
+        "top": ["fi1", "fi2", "fi5"]
       },
       {
         "q": "pharmacist",
         "note": "exact vs pharmacy technician",
         "ndcg10": 1,
-        "top": [
-          "hc7",
-          "hc8"
-        ]
+        "top": ["hc7", "hc8"]
       },
       {
         "q": "genomics",
         "note": "topic",
         "ndcg10": 1,
-        "top": [
-          "re1",
-          "re2",
-          "re4"
-        ]
+        "top": ["re1", "re2", "re4"]
       },
       {
         "q": "machine learning",
         "note": "phrase-like",
         "ndcg10": 0.972,
-        "top": [
-          "se6",
-          "x4",
-          "re3"
-        ]
+        "top": ["se6", "x4", "re3"]
       },
       {
         "q": "\"machine learning engineer\"",
         "note": "explicit phrase",
         "ndcg10": 1,
-        "top": [
-          "se6"
-        ]
+        "top": ["se6"]
       },
       {
         "q": "northwind",
         "note": "company name",
         "ndcg10": 1,
-        "top": [
-          "se5",
-          "x2",
-          "fi2",
-          "pm2",
-          "se1"
-        ]
+        "top": ["se5", "x2", "fi2", "pm2", "se1"]
       },
       {
         "q": "helix cloud devops",
         "note": "company + role",
         "ndcg10": 0.812,
-        "top": [
-          "se8",
-          "x6"
-        ]
+        "top": ["se8", "x6"]
       },
       {
         "q": "sofware enginer",
         "note": "two typos",
         "ndcg10": 0.888,
-        "top": [
-          "se1",
-          "se3",
-          "se4",
-          "se5",
-          "x12"
-        ]
+        "top": ["se1", "se3", "se4", "se5", "x12"]
       },
       {
         "q": "registred nurse",
         "note": "typo",
         "ndcg10": 0.974,
-        "top": [
-          "hc2",
-          "hc4",
-          "x5",
-          "hc1",
-          "x13"
-        ]
+        "top": ["hc2", "hc4", "x5", "hc1", "x13"]
       },
       {
         "q": "kubernets",
         "note": "typo in skill",
         "ndcg10": 0.834,
-        "top": [
-          "se1",
-          "x11",
-          "se7",
-          "se6",
-          "x3"
-        ]
+        "top": ["se1", "x11", "se7", "se6", "x3"]
       },
       {
         "q": "pharm",
         "note": "prefix (search-as-you-type)",
         "ndcg10": 1,
-        "top": [
-          "hc8",
-          "hc7"
-        ]
+        "top": ["hc8", "hc7"]
       },
       {
         "q": "physical ther",
         "note": "prefix last word",
         "ndcg10": 1,
-        "top": [
-          "hc6",
-          "hc9"
-        ]
+        "top": ["hc6", "hc9"]
       },
       {
         "q": "nurses",
         "note": "plural",
         "ndcg10": 0.884,
-        "top": [
-          "hc2",
-          "x5",
-          "x13",
-          "hc3",
-          "hc4"
-        ]
+        "top": ["hc2", "x5", "x13", "hc3", "hc4"]
       },
       {
         "q": "engineer -software",
         "note": "exclusion",
         "ndcg10": 0.745,
-        "top": [
-          "en1",
-          "se8",
-          "x6",
-          "se11",
-          "en5"
-        ]
+        "top": ["en1", "se8", "x6", "se11", "en5"]
       },
       {
         "q": "python quantitative trading",
         "note": "partial match fallback",
         "ndcg10": 0.861,
-        "top": [
-          "fi3"
-        ]
+        "top": ["fi3"]
       }
     ]
   }

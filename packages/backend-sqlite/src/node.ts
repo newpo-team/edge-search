@@ -58,7 +58,9 @@ export function nodeDriver(db: NodeSqliteLike): SqlDriver {
       }
     },
     async size() {
-      const r = db.prepare('SELECT page_count * page_size AS n FROM pragma_page_count(), pragma_page_size()').all() as Array<{ n: number }>;
+      const r = db
+        .prepare('SELECT page_count * page_size AS n FROM pragma_page_count(), pragma_page_size()')
+        .all() as Array<{ n: number }>;
       return r[0]?.n ?? null;
     },
   };

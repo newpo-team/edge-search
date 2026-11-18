@@ -53,8 +53,10 @@ export async function ingestObject(
 ): Promise<{ docs: number; rowsWritten: number }> {
   const obj = await bucket.get(key);
   if (!obj) throw new Error(`object ${key} not found`);
-  let body: ReadableStream<Uint8Array> = obj.body ?? (new Blob([await obj.arrayBuffer()]).stream() as ReadableStream<Uint8Array>);
-  if (key.endsWith('.gz')) body = body.pipeThrough(new DecompressionStream('gzip') as unknown as TransformStream<Uint8Array, Uint8Array>);
+  let body: ReadableStream<Uint8Array> =
+    obj.body ?? (new Blob([await obj.arrayBuffer()]).stream() as ReadableStream<Uint8Array>);
+  if (key.endsWith('.gz'))
+    body = body.pipeThrough(new DecompressionStream('gzip') as unknown as TransformStream<Uint8Array, Uint8Array>);
   let buf: Doc[] = [];
   let docs = 0;
   let rowsWritten = 0;
@@ -75,7 +77,10 @@ export async function ingestObject(
 
 /** R2 multipart upload slice (an R2Bucket has it). */
 interface MultipartBucket extends BlobStore {
-  createMultipartUpload(key: string, o?: object): Promise<{
+  createMultipartUpload(
+    key: string,
+    o?: object,
+  ): Promise<{
     uploadPart(n: number, data: Uint8Array): Promise<{ partNumber: number; etag: string }>;
     complete(parts: Array<{ partNumber: number; etag: string }>): Promise<unknown>;
   }>;
@@ -122,9 +127,13 @@ export async function exportIndex(
     if (count >= per) await write();
   }
   await write();
-  await bucket.put(`${prefix}/manifest.json`, JSON.stringify({ index: ix.name, docs, keys, at: new Date().toISOString(), schema: ix.config.schema }), {
-    httpMetadata: { contentType: 'application/json' },
-  });
+  await bucket.put(
+    `${prefix}/manifest.json`,
+    JSON.stringify({ index: ix.name, docs, keys, at: new Date().toISOString(), schema: ix.config.schema }),
+    {
+      httpMetadata: { contentType: 'application/json' },
+    },
+  );
   return { keys, docs };
 }
 
@@ -140,6 +149,7 @@ async function putLarge(bucket: BlobStore, key: string, data: Uint8Array): Promi
   }
   const up = await (bucket as MultipartBucket).createMultipartUpload(key, meta);
   const parts = [];
-  for (let off = 0, n = 1; off < data.byteLength; off += PART, n++) parts.push(await up.uploadPart(n, data.subarray(off, off + PART)));
+  for (let off = 0, n = 1; off < data.byteLength; off += PART, n++)
+    parts.push(await up.uploadPart(n, data.subarray(off, off + PART)));
   await up.complete(parts);
 }

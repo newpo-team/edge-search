@@ -138,7 +138,11 @@ async function route(
   if (rest === '/documents' && req.method === 'POST') {
     const ix = await open();
     if (ixConfig.backend === 'memory')
-      throw new HttpError(405, 'read_only', 'memory indexes are built from their R2 source; update it and POST /snapshot');
+      throw new HttpError(
+        405,
+        'read_only',
+        'memory indexes are built from their R2 source; update it and POST /snapshot',
+      );
     const docs = await documents(req);
     return json(await ix.index.upsert(docs));
   }
@@ -175,7 +179,8 @@ async function route(
     return json(await exportIndex(bucketOf(env, config), await open(), o));
   }
   if (rest === '/snapshot' && req.method === 'POST') {
-    if (ixConfig.backend !== 'memory') throw new HttpError(400, 'invalid_request', 'only memory indexes have snapshots');
+    if (ixConfig.backend !== 'memory')
+      throw new HttpError(400, 'invalid_request', 'only memory indexes have snapshots');
     const bucket = env[ixConfig.bucket] as BlobStore;
     const version = String(Date.now());
     await bucket.put(currentKey(name), version);
@@ -205,7 +210,10 @@ async function matches(presented: string, list: string | undefined): Promise<boo
   if (!list) return false;
   const p = await sha256(presented);
   let ok = false;
-  for (const k of list.split(',').map((x) => x.trim()).filter(Boolean)) {
+  for (const k of list
+    .split(',')
+    .map((x) => x.trim())
+    .filter(Boolean)) {
     const h = await sha256(k);
     let diff = 0;
     for (let i = 0; i < h.length; i++) diff |= h[i]! ^ p[i]!;
@@ -258,7 +266,8 @@ async function body<T>(req: Request): Promise<T> {
 /** A JSON array of documents, or NDJSON (`content-type: application/x-ndjson`). */
 async function documents(req: Request): Promise<Doc[]> {
   const len = Number(req.headers.get('content-length') ?? 0);
-  if (len > MAX_BODY) throw new HttpError(413, 'too_large', `request body over ${MAX_BODY} bytes; stage it in R2 and use /ingest`);
+  if (len > MAX_BODY)
+    throw new HttpError(413, 'too_large', `request body over ${MAX_BODY} bytes; stage it in R2 and use /ingest`);
   const type = req.headers.get('content-type') ?? '';
   const text = await req.text();
   try {
@@ -280,7 +289,14 @@ export function searchFromQuery(p: URLSearchParams): SearchRequest {
   const r: SearchRequest = {};
   const num = (k: string) => (p.has(k) ? Number(p.get(k)) : undefined);
   const bool = (k: string) => (p.has(k) ? !['0', 'false', 'no'].includes(p.get(k)!.toLowerCase()) : undefined);
-  const list = (k: string) => (p.get(k) ? p.get(k)!.split(',').map((s) => s.trim()).filter(Boolean) : undefined);
+  const list = (k: string) =>
+    p.get(k)
+      ? p
+          .get(k)!
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : undefined;
   if (p.has('q')) r.q = p.get('q')!;
   if (p.has('limit')) r.limit = num('limit');
   if (p.has('page')) r.page = num('page');
@@ -291,10 +307,11 @@ export function searchFromQuery(p: URLSearchParams): SearchRequest {
   const fields = p.has('fields') ? (list('fields') ?? []) : undefined;
   if (fields) r.fields = fields;
   const sort = list('sort');
-  if (sort) r.sort = sort.map((s): SortKey => {
-    const [field, dir] = s.split(':');
-    return { field: field!, dir: dir === 'desc' ? 'desc' : 'asc' };
-  });
+  if (sort)
+    r.sort = sort.map((s): SortKey => {
+      const [field, dir] = s.split(':');
+      return { field: field!, dir: dir === 'desc' ? 'desc' : 'asc' };
+    });
   if (p.has('filters')) {
     try {
       r.filters = JSON.parse(p.get('filters')!) as SearchRequest['filters'];

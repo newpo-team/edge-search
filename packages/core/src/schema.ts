@@ -27,6 +27,7 @@ export interface ResolvedSchema<D extends Doc = Doc> {
   readonly fingerprint: string;
 }
 
+// eslint-disable-next-line no-control-regex -- field names must not contain control characters
 const NAME_RE = /^[^"\\\u0000-\u001f]{1,64}$/;
 
 /** Validates a schema and resolves it. Throws `SearchError('invalid_schema')` with a precise message. */
@@ -48,7 +49,8 @@ export function resolveSchema<D extends Doc>(schema: SearchSchema<D>): ResolvedS
     const v = schema[key];
     if (v === undefined) return [];
     if (!Array.isArray(v)) bad(`schema.${key} must be an array of field names`);
-    for (const n of v as string[]) if (typeof n !== 'string' || !NAME_RE.test(n)) bad(`schema.${key}: invalid field ${JSON.stringify(n)}`);
+    for (const n of v as string[])
+      if (typeof n !== 'string' || !NAME_RE.test(n)) bad(`schema.${key}: invalid field ${JSON.stringify(n)}`);
     return [...new Set(v as string[])];
   };
   const filterable = list('filterable');

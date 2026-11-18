@@ -5,8 +5,16 @@ export function dcg(grades: number[], k: number): number {
   return s;
 }
 export function ndcg(ranked: string[], rel: Record<string, number>, k = 10): number {
-  const ideal = dcg(Object.values(rel).sort((a, b) => b - a), k);
-  return ideal ? dcg(ranked.map((id) => rel[id] ?? 0), k) / ideal : 0;
+  const ideal = dcg(
+    Object.values(rel).sort((a, b) => b - a),
+    k,
+  );
+  return ideal
+    ? dcg(
+        ranked.map((id) => rel[id] ?? 0),
+        k,
+      ) / ideal
+    : 0;
 }
 /** Precision@k with "relevant" = grade ≥ 2; denominator min(k, number of relevant docs). */
 export function precision(ranked: string[], rel: Record<string, number>, k = 5): number {

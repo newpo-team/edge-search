@@ -1,0 +1,11 @@
+// Remote calibration run (100k docs, one D1 database). Resources are prefixed es-bench- and deleted afterwards.
+{
+  "name": "es-bench-worker",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "limits": { "cpu_ms": 300000 },
+  "observability": { "enabled": false },
+  "d1_databases": [
+    { "binding": "L1_0", "database_name": "es-bench-100k", "database_id": "a6c1c75c-3389-45de-a0a5-8429474842eb" },
+  ],
+}

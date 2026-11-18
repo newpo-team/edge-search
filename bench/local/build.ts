@@ -25,7 +25,9 @@ const dbs = files.map((f) => {
   db.exec('PRAGMA journal_mode=DELETE; PRAGMA synchronous=OFF; PRAGMA cache_size=-131072');
   return db;
 });
-const idx = dbs.map((db) => new SqliteIndex<Job>({ driver: nodeDriver(db), name: 'jobs', schema: jobSchema, window: 1000 }));
+const idx = dbs.map(
+  (db) => new SqliteIndex<Job>({ driver: nodeDriver(db), name: 'jobs', schema: jobSchema, window: 1000 }),
+);
 const bufs: Job[][] = files.map(() => []);
 const t0 = performance.now();
 let rows = 0;
@@ -56,4 +58,14 @@ for (const db of dbs) db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
 const shards = [];
 for (const ix of idx) shards.push(await ix.stats());
 for (const db of dbs) db.close();
-console.log(JSON.stringify({ start, count, seconds: Math.round(seconds), docsPerSecond: Math.round(count / seconds), maintain, shards }));
+console.log(
+  JSON.stringify({
+    start,
+    count,
+    seconds: Math.round(seconds),
+    docsPerSecond: Math.round(count / seconds),
+    rowsWritten: rows,
+    maintain,
+    shards,
+  }),
+);

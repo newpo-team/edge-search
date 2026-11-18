@@ -93,7 +93,12 @@ export function annotate(
   for (const f of textFields) {
     const v = doc?.[f];
     if (v == null) continue;
-    const text = Array.isArray(v) ? v.filter((x) => x != null).map(String).join(' · ') : String(v);
+    const text = Array.isArray(v)
+      ? v
+          .filter((x) => x != null)
+          .map(String)
+          .join(' · ')
+      : String(v);
     if (want.matches) {
       const found = new Set<string>();
       for (const t of analyzer.terms(text)) if (termMatches(m, t)) found.add(t);

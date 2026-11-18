@@ -11,7 +11,8 @@ const docs = [...jobs({ count: N })];
 const s = resolveSchema(jobSchema);
 let t = performance.now();
 let terms = 0;
-for (const d of docs) for (const f of s.textFields) terms += s.analyzer.terms(String((d as Record<string, unknown>)[f] ?? '')).length;
+for (const d of docs)
+  for (const f of s.textFields) terms += s.analyzer.terms(String((d as Record<string, unknown>)[f] ?? '')).length;
 console.log('tokenize', Math.round(performance.now() - t), 'ms', 'terms/doc', Math.round(terms / N));
 const path = '/tmp/claude-1000/-home-ubuntu/b83fc661-9452-44d4-a3ec-3a81f34d468e/scratchpad/prof.sqlite';
 rmSync(path, { force: true });
@@ -21,4 +22,12 @@ const ix = new SqliteIndex({ driver: nodeDriver(db), name: 'jobs', schema: jobSc
 t = performance.now();
 await ix.upsert(docs);
 const ms = performance.now() - t;
-console.log('upsert', Math.round(ms), 'ms', Math.round(N / (ms / 1000)), 'docs/s', 'bytes/doc', Math.round(((await ix.stats()).bytes ?? 0) / N));
+console.log(
+  'upsert',
+  Math.round(ms),
+  'ms',
+  Math.round(N / (ms / 1000)),
+  'docs/s',
+  'bytes/doc',
+  Math.round(((await ix.stats()).bytes ?? 0) / N),
+);

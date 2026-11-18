@@ -9,7 +9,9 @@ export { SearchShard } from './shard.js';
 
 const app = createSearchWorker((env: SearchWorkerEnv) => {
   if (!env.SEARCH_CONFIG) throw new Error('set the SEARCH_CONFIG variable (JSON) — see wrangler.example.jsonc');
-  return (typeof env.SEARCH_CONFIG === 'string' ? JSON.parse(env.SEARCH_CONFIG) : env.SEARCH_CONFIG) as SearchWorkerConfig;
+  return (
+    typeof env.SEARCH_CONFIG === 'string' ? JSON.parse(env.SEARCH_CONFIG) : env.SEARCH_CONFIG
+  ) as SearchWorkerConfig;
 });
 
 export default app.handler;

@@ -50,7 +50,11 @@ describe('sqlite storage', () => {
     const db = new DatabaseSync(':memory:');
     const a = make(db);
     await a.upsert(products);
-    const b = new SqliteIndex<Product>({ driver: nodeDriver(db), name: 'p', schema: { ...schema, sortable: [...schema.sortable!, 'category'] } });
+    const b = new SqliteIndex<Product>({
+      driver: nodeDriver(db),
+      name: 'p',
+      schema: { ...schema, sortable: [...schema.sortable!, 'category'] },
+    });
     const r = await b.search({ sort: [{ field: 'category' }, { field: 'rank' }], limit: 2 });
     expect(r.hits.map((h) => h.id)).toEqual(['descript', 'heygen']);
   });
@@ -61,7 +65,12 @@ describe('sqlite storage', () => {
     const changed = { ...schema, fields: { name: { weight: 5 }, description: { weight: 1 } } };
     const strict = new SqliteIndex<Product>({ driver: nodeDriver(db), name: 'p', schema: changed });
     await expect(strict.search({ q: 'x' })).rejects.toThrow(/reindex/);
-    const ok = new SqliteIndex<Product>({ driver: nodeDriver(db), name: 'p', schema: changed, onSchemaChange: 'reindex' });
+    const ok = new SqliteIndex<Product>({
+      driver: nodeDriver(db),
+      name: 'p',
+      schema: changed,
+      onSchemaChange: 'reindex',
+    });
     // 'spokesperson' was only in the old title field.
     expect((await ok.search({ q: 'spokesperson' })).total).toBe(0);
     expect((await ok.search({ q: 'translation' })).hits[0]?.id).toBe('heygen');
@@ -83,6 +92,8 @@ describe('sqlite storage', () => {
     const s = await ix.stats();
     expect(s.docs).toBe(6);
     expect(s.bytes).toBeGreaterThan(0);
-    expect(() => new SqliteIndex({ driver: nodeDriver(new DatabaseSync(':memory:')), name: 'bad-name', schema })).toThrow(/index name/);
+    expect(
+      () => new SqliteIndex({ driver: nodeDriver(new DatabaseSync(':memory:')), name: 'bad-name', schema }),
+    ).toThrow(/index name/);
   });
 });

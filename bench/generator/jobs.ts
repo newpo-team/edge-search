@@ -135,12 +135,94 @@ const CITIES: ReadonlyArray<readonly [string, string]> = [
   ['San Antonio', 'TX'], ['Fort Worth', 'TX'], ['Plano', 'TX'], ['Birmingham', 'AL'], ['Memphis', 'TN'], ['Honolulu', 'HI'],
 ]; // prettier-ignore
 
-const SYL = ['ar', 'bel', 'cor', 'dyn', 'ex', 'fin', 'gen', 'hal', 'in', 'jun', 'kor', 'lum', 'mer', 'nov', 'or', 'pax', 'quan', 'ros', 'syn', 'tel', 'ul', 'ver', 'wex', 'xa', 'yor', 'zen', 'tri', 'bio', 'cap', 'via', 'ner', 'sol', 'tek', 'mar', 'lin', 'dex'];
-const SUFFIX = ['Systems', 'Labs', 'Technologies', 'Health', 'Analytics', 'Group', 'Partners', 'Solutions', 'Software', 'Bio', 'Networks', 'Capital', 'Robotics', 'Energy', 'Medical', 'Consulting', 'Inc', 'Corporation', 'Holdings', 'Dynamics'];
+const SYL = [
+  'ar',
+  'bel',
+  'cor',
+  'dyn',
+  'ex',
+  'fin',
+  'gen',
+  'hal',
+  'in',
+  'jun',
+  'kor',
+  'lum',
+  'mer',
+  'nov',
+  'or',
+  'pax',
+  'quan',
+  'ros',
+  'syn',
+  'tel',
+  'ul',
+  'ver',
+  'wex',
+  'xa',
+  'yor',
+  'zen',
+  'tri',
+  'bio',
+  'cap',
+  'via',
+  'ner',
+  'sol',
+  'tek',
+  'mar',
+  'lin',
+  'dex',
+];
+const SUFFIX = [
+  'Systems',
+  'Labs',
+  'Technologies',
+  'Health',
+  'Analytics',
+  'Group',
+  'Partners',
+  'Solutions',
+  'Software',
+  'Bio',
+  'Networks',
+  'Capital',
+  'Robotics',
+  'Energy',
+  'Medical',
+  'Consulting',
+  'Inc',
+  'Corporation',
+  'Holdings',
+  'Dynamics',
+];
 const SENIORITY = ['Junior', '', '', 'Senior', 'Senior', 'Staff', 'Principal', 'Lead', 'II', 'III'];
-const EMPLOYMENT = ['Full-time', 'Full-time', 'Full-time', 'Full-time', 'Contract', 'Part-time', 'Internship', 'Temporary'];
-const BENEFITS = ['health, dental and vision insurance', 'a 401(k) match', 'generous paid time off', 'equity', 'relocation assistance', 'tuition reimbursement', 'parental leave', 'a remote-friendly culture', 'annual bonus'];
-const VISA = ['We sponsor H-1B visas and support green card applications.', 'Visa sponsorship is available for this role.', 'H-1B transfer and cap-exempt candidates are welcome.', 'This position is eligible for immigration sponsorship.'];
+const EMPLOYMENT = [
+  'Full-time',
+  'Full-time',
+  'Full-time',
+  'Full-time',
+  'Contract',
+  'Part-time',
+  'Internship',
+  'Temporary',
+];
+const BENEFITS = [
+  'health, dental and vision insurance',
+  'a 401(k) match',
+  'generous paid time off',
+  'equity',
+  'relocation assistance',
+  'tuition reimbursement',
+  'parental leave',
+  'a remote-friendly culture',
+  'annual bonus',
+];
+const VISA = [
+  'We sponsor H-1B visas and support green card applications.',
+  'Visa sponsorship is available for this role.',
+  'H-1B transfer and cap-exempt candidates are welcome.',
+  'This position is eligible for immigration sponsorship.',
+];
 const NO_VISA = ['Candidates must be authorized to work in the US.', 'We are unable to sponsor visas for this role.'];
 
 const COMPANIES = 50_000;
@@ -177,21 +259,27 @@ export function job(seed: number, i: number): Job {
   const skills = new Set<string>();
   while (skills.size < nSkills) skills.add(pick(r, fam.skills));
   const sk = [...skills];
-  const levelBoost = { Junior: 0.6, Senior: 1.25, Staff: 1.5, Principal: 1.7, Lead: 1.35, II: 1.05, III: 1.2 }[level] ?? 1;
+  const levelBoost =
+    { Junior: 0.6, Senior: 1.25, Staff: 1.5, Principal: 1.7, Lead: 1.35, II: 1.05, III: 1.2 }[level] ?? 1;
   const base = fam.salary[0] + r() * (fam.salary[1] - fam.salary[0]) * 0.6;
   const salary_min = Math.round((base * levelBoost) / 1000) * 1000;
   const salary_max = Math.round((salary_min * (1.15 + r() * 0.35)) / 1000) * 1000;
   const visa = r() < 0.7;
   const duties = [pick(r, fam.duties), pick(r, fam.duties), pick(r, fam.duties)];
   const parts = [
-    `${company} is hiring ${/^[AEIOU]/.test(title) ? "an" : "a"} ${title} to join our ${spec || fam.category} team${remote ? ' (remote)' : ` in ${city}, ${state}`}.`,
+    `${company} is hiring ${/^[AEIOU]/.test(title) ? 'an' : 'a'} ${title} to join our ${spec || fam.category} team${remote ? ' (remote)' : ` in ${city}, ${state}`}.`,
     `In this role you will ${duties[0]}, ${duties[1]} and ${duties[2]}.`,
     `We are looking for someone with experience in ${sk.slice(0, -1).join(', ')} and ${sk.at(-1)}.`,
     `${2 + Math.floor(r() * 8)}+ years of relevant experience${r() < 0.5 ? " and a bachelor's or master's degree" : ''} preferred.`,
     `Compensation: $${salary_min.toLocaleString('en-US')} - $${salary_max.toLocaleString('en-US')} per year, plus ${pick(r, BENEFITS)} and ${pick(r, BENEFITS)}.`,
     visa ? pick(r, VISA) : pick(r, NO_VISA),
   ];
-  if (r() < 0.5) parts.splice(3, 0, `You will work closely with ${pick(r, ['engineering', 'clinical', 'research', 'finance', 'product', 'operations'])} teams across ${pick(r, ['the US', 'North America', 'multiple sites', 'our global offices'])}.`);
+  if (r() < 0.5)
+    parts.splice(
+      3,
+      0,
+      `You will work closely with ${pick(r, ['engineering', 'clinical', 'research', 'finance', 'product', 'operations'])} teams across ${pick(r, ['the US', 'North America', 'multiple sites', 'our global offices'])}.`,
+    );
   return {
     id: `j${seed}-${i}`,
     title,

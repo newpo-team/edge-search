@@ -7,8 +7,19 @@ describe('Durable Object shard', () => {
   it('runs FTS5 inside the object and reports rows read', async () => {
     const ns = (env as unknown as { SHARDS: DurableObjectNamespace<SearchShard> }).SHARDS;
     const stub = ns.get(ns.idFromName('probe'));
-    const spec = { name: 'probe', schema: { id: 'id', fields: { title: { weight: 2 }, body: {} }, filterable: ['kind'], facets: ['kind'] } };
-    await stub.upsert(spec, Array.from({ length: 50 }, (_, i) => ({ id: `d${i}`, title: `item ${i} engineer`, body: 'text', kind: i % 2 ? 'odd' : 'even' })));
+    const spec = {
+      name: 'probe',
+      schema: { id: 'id', fields: { title: { weight: 2 }, body: {} }, filterable: ['kind'], facets: ['kind'] },
+    };
+    await stub.upsert(
+      spec,
+      Array.from({ length: 50 }, (_, i) => ({
+        id: `d${i}`,
+        title: `item ${i} engineer`,
+        body: 'text',
+        kind: i % 2 ? 'odd' : 'even',
+      })),
+    );
     const r = (await stub.search(spec, { q: 'engineer', facets: ['kind'], limit: 5 })) as unknown as SearchResponse;
     expect(r.total).toBe(50);
     expect(r.facets.kind).toEqual({ even: 25, odd: 25 });
@@ -21,8 +32,12 @@ describe('Durable Object shard', () => {
 
 describe('service-binding RPC', () => {
   it('searches and writes through the SearchService entrypoint', async () => {
-    const search = (env as unknown as { SEARCH: { upsert: Function; search: Function; count: Function; get: Function } }).SEARCH;
-    await search.upsert('sharded', [{ id: 'rpc-1', name: 'Rpc Tool', title: 'remote procedure', tags: [], description: '', category: 'x', rank: 9 }]);
+    const search = (
+      env as unknown as { SEARCH: { upsert: Function; search: Function; count: Function; get: Function } }
+    ).SEARCH;
+    await search.upsert('sharded', [
+      { id: 'rpc-1', name: 'Rpc Tool', title: 'remote procedure', tags: [], description: '', category: 'x', rank: 9 },
+    ]);
     const r = (await search.search('sharded', { q: 'remote procedure' })) as SearchResponse;
     expect(r.hits.map((h) => h.id)).toEqual(['rpc-1']);
     expect(((await search.get('sharded', ['rpc-1'])) as Array<{ name: string }>)[0]?.name).toBe('Rpc Tool');

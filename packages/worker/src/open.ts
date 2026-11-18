@@ -60,7 +60,12 @@ async function build(env: SearchWorkerEnv, name: string, config: IndexConfig): P
     const shards = config.d1.map((b) => {
       let db = binding<D1Like & { withSession?: (c: string) => D1Like }>(env, b, 'D1');
       if (config.readReplicas && db.withSession) db = db.withSession('first-unconstrained') as typeof db;
-      return new SqliteIndex({ driver: d1Driver(db), name: config.table ?? name, schema: config.schema, ...(config.sqlite ?? {}) });
+      return new SqliteIndex({
+        driver: d1Driver(db),
+        name: config.table ?? name,
+        schema: config.schema,
+        ...(config.sqlite ?? {}),
+      });
     });
     const index =
       shards.length === 1
@@ -84,7 +89,8 @@ async function build(env: SearchWorkerEnv, name: string, config: IndexConfig): P
         );
       },
       async *exportPages() {
-        for (let i = 0; i < shards.length; i++) for await (const docs of shards[i]!.export(1000)) yield { shard: i, docs };
+        for (let i = 0; i < shards.length; i++)
+          for await (const docs of shards[i]!.export(1000)) yield { shard: i, docs };
       },
     };
   }

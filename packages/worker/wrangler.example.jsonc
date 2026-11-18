@@ -11,14 +11,14 @@
   "compatibility_flags": ["nodejs_compat"],
   "d1_databases": [
     { "binding": "JOBS_0", "database_name": "search-jobs-0", "database_id": "<id>" },
-    { "binding": "JOBS_1", "database_name": "search-jobs-1", "database_id": "<id>" }
+    { "binding": "JOBS_1", "database_name": "search-jobs-1", "database_id": "<id>" },
   ],
   "durable_objects": { "bindings": [{ "name": "SHARDS", "class_name": "SearchShard" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["SearchShard"] }],
   "r2_buckets": [{ "binding": "DATA", "bucket_name": "search-data" }],
   "queues": {
     "producers": [{ "binding": "INGEST", "queue": "search-ingest" }],
-    "consumers": [{ "queue": "search-ingest", "max_batch_size": 1, "max_concurrency": 4, "max_retries": 5 }]
+    "consumers": [{ "queue": "search-ingest", "max_batch_size": 1, "max_concurrency": 4, "max_retries": 5 }],
   },
   "triggers": { "crons": ["17 * * * *"] },
   "limits": { "cpu_ms": 300000 },
@@ -35,19 +35,29 @@
           "cacheTtl": 30,
           "schema": {
             "id": "id",
-            "fields": { "title": { "weight": 6 }, "company": { "weight": 4 }, "skills": { "weight": 2 }, "description": { "weight": 1 } },
+            "fields": {
+              "title": { "weight": 6 },
+              "company": { "weight": 4 },
+              "skills": { "weight": 2 },
+              "description": { "weight": 1 },
+            },
             "filterable": ["company", "state", "remote", "employment_type", "visa_sponsor"],
             "facets": ["state", "employment_type", "company"],
-            "sortable": ["posted_day", "salary_max"]
-          }
+            "sortable": ["posted_day", "salary_max"],
+          },
         },
         "products": {
           "backend": "durable-object",
           "binding": "SHARDS",
           "shards": 4,
-          "schema": { "id": "sku", "fields": { "name": { "weight": 3 }, "description": {} }, "filterable": ["brand"], "facets": ["brand"] }
-        }
-      }
-    }
-  }
+          "schema": {
+            "id": "sku",
+            "fields": { "name": { "weight": 3 }, "description": {} },
+            "filterable": ["brand"],
+            "facets": ["brand"],
+          },
+        },
+      },
+    },
+  },
 }

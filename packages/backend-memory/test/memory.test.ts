@@ -58,7 +58,11 @@ describe('openMemoryIndex (R2 snapshots)', () => {
     expect(strip(await b.search({ q: 'avatar', facets: ['tags'] }))).toEqual(
       strip(await a.search({ q: 'avatar', facets: ['tags'] })),
     );
-    const c = await openMemoryIndex<Product>({ version: 8, store, load: async () => products.slice(0, 2) }, 'dir:video', schema);
+    const c = await openMemoryIndex<Product>(
+      { version: 8, store, load: async () => products.slice(0, 2) },
+      'dir:video',
+      schema,
+    );
     expect(await c.count()).toBe(2);
     expect(c.version).toBe('8');
     expect(store.keys()).toHaveLength(2);
@@ -84,7 +88,11 @@ describe('openMemoryIndex (R2 snapshots)', () => {
     closeAll();
     const store = fakeStore();
     await store.put(snapshotKey('x', '1'), 'not gzip');
-    const ix = await openMemoryIndex<Product>({ version: 1, store, load: async () => products, warn: () => {} }, 'x', schema);
+    const ix = await openMemoryIndex<Product>(
+      { version: 1, store, load: async () => products, warn: () => {} },
+      'x',
+      schema,
+    );
     expect(await ix.count()).toBe(6);
   });
 });

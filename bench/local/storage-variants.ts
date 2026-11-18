@@ -23,7 +23,14 @@ for (const [label, o] of [
   db.exec("INSERT INTO jobs_fts(jobs_fts) VALUES('optimize')");
   db.exec('VACUUM');
   const bytes = (await ix.stats()).bytes!;
-  const tables = db.prepare("SELECT name, sum(pgsize) AS b FROM dbstat GROUP BY name ORDER BY b DESC LIMIT 6").all() as Array<{ name: string; b: number }>;
-  console.log(label.padEnd(32), Math.round(bytes / N), 'B/doc', tables.map((t) => `${t.name}=${Math.round(t.b / N)}`).join(' '));
+  const tables = db
+    .prepare('SELECT name, sum(pgsize) AS b FROM dbstat GROUP BY name ORDER BY b DESC LIMIT 6')
+    .all() as Array<{ name: string; b: number }>;
+  console.log(
+    label.padEnd(32),
+    Math.round(bytes / N),
+    'B/doc',
+    tables.map((t) => `${t.name}=${Math.round(t.b / N)}`).join(' '),
+  );
   db.close();
 }

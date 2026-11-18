@@ -5,3 +5,4 @@ pnpm-lock.yaml
 .wrangler
 bench/data
 bench/results/raw
+DESIGN.md

@@ -11,7 +11,9 @@ const out: Record<string, string> = {};
 for (const f of readdirSync(dir).filter((x) => x.endsWith('.sqlite') && x !== 'metadata.sqlite')) {
   const db = new DatabaseSync(`${dir}/${f}`, { readOnly: true });
   try {
-    const ids = (db.prepare("SELECT id FROM jobs_docs WHERE id NOT LIKE 'j1-%' LIMIT 20").all() as Array<{ id: string }>).map((r) => r.id);
+    const ids = (
+      db.prepare("SELECT id FROM jobs_docs WHERE id NOT LIKE 'j1-%' LIMIT 20").all() as Array<{ id: string }>
+    ).map((r) => r.id);
     const one = db.prepare("SELECT count(*) AS n FROM jobs_docs WHERE id LIKE 'j1-%'").get() as { n: number };
     if (!ids.length && one.n) out['1:0'] = `${dir}/${f}`;
     else if (ids.length) {
