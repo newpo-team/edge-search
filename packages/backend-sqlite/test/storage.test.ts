@@ -1,0 +1,76 @@
+import { DatabaseSync } from 'node:sqlite';
+import { describe, expect, it } from 'vitest';
+import { products, schema, type Product } from '@edge-search/core/testing';
+import { SqliteIndex, type SqliteIndexOptions } from '../src/index.js';
+import { nodeDriver } from '../src/node.js';
+
+const make = (db: DatabaseSync, o: Partial<SqliteIndexOptions<Product>> = {}) =>
+  new SqliteIndex<Product>({ driver: nodeDriver(db), name: 'p', schema, ...o });
+
+describe('sqlite storage', () => {
+  it('chunks large writes and dedupes ids within a call (last wins)', async () => {
+    const db = new DatabaseSync(':memory:');
+    const ix = make(db, { batchDocs: 7, batchBytes: 2000, chunksPerTrip: 2 });
+    const many = Array.from({ length: 250 }, (_, i) => ({ ...products[i % products.length]!, id: `p${i}` }));
+    const r = await ix.upsert([...many, { ...many[0]!, name: 'Replaced' }]);
+    expect(r.count).toBe(250);
+    expect(await ix.count()).toBe(250);
+    expect((await ix.get(['p0']))[0]?.name).toBe('Replaced');
+    // Re-upserting the same ids doesn't change the count, and the index follows the new content.
+    await ix.upsert(many.slice(0, 10).map((d) => ({ ...d, title: 'zebra crossing' })));
+    expect(await ix.count()).toBe(250);
+    expect((await ix.search({ q: 'zebra' })).total).toBe(10);
+    const del = await ix.remove(['p1', 'p2', 'p2', 'missing']);
+    expect(del.count).toBe(2);
+    expect(await ix.count()).toBe(248);
+    expect((await ix.search({ q: 'zebra' })).total).toBe(8);
+  });
+
+  it('exports every document in insertion order', async () => {
+    const ix = make(new DatabaseSync(':memory:'));
+    await ix.upsert(products);
+    const out: string[] = [];
+    for await (const page of ix.export(4)) out.push(...page.map((d) => d.id));
+    expect(out).toEqual(products.map((p) => p.id));
+  });
+
+  it('adds a sortable field in place and backfills it from stored bodies', async () => {
+    const db = new DatabaseSync(':memory:');
+    const a = make(db);
+    await a.upsert(products);
+    const b = new SqliteIndex<Product>({ driver: nodeDriver(db), name: 'p', schema: { ...schema, sortable: [...schema.sortable!, 'category'] } });
+    const r = await b.search({ sort: [{ field: 'category' }, { field: 'rank' }], limit: 2 });
+    expect(r.hits.map((h) => h.id)).toEqual(['descript', 'heygen']);
+  });
+
+  it('refuses a text-field change unless asked to reindex, then reindexes', async () => {
+    const db = new DatabaseSync(':memory:');
+    await make(db).upsert(products);
+    const changed = { ...schema, fields: { name: { weight: 5 }, description: { weight: 1 } } };
+    const strict = new SqliteIndex<Product>({ driver: nodeDriver(db), name: 'p', schema: changed });
+    await expect(strict.search({ q: 'x' })).rejects.toThrow(/reindex/);
+    const ok = new SqliteIndex<Product>({ driver: nodeDriver(db), name: 'p', schema: changed, onSchemaChange: 'reindex' });
+    // 'spokesperson' was only in the old title field.
+    expect((await ok.search({ q: 'spokesperson' })).total).toBe(0);
+    expect((await ok.search({ q: 'translation' })).hits[0]?.id).toBe('heygen');
+  });
+
+  it('keeps several indexes in one database', async () => {
+    const db = new DatabaseSync(':memory:');
+    const a = make(db);
+    const b = new SqliteIndex<Product>({ driver: nodeDriver(db), name: 'other', schema });
+    await a.upsert(products);
+    await b.upsert(products.slice(0, 1));
+    expect(await a.count()).toBe(6);
+    expect(await b.count()).toBe(1);
+  });
+
+  it('reports stats and validates names', async () => {
+    const ix = make(new DatabaseSync(':memory:'));
+    await ix.upsert(products);
+    const s = await ix.stats();
+    expect(s.docs).toBe(6);
+    expect(s.bytes).toBeGreaterThan(0);
+    expect(() => new SqliteIndex({ driver: nodeDriver(new DatabaseSync(':memory:')), name: 'bad-name', schema })).toThrow(/index name/);
+  });
+});

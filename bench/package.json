@@ -1,0 +1,12 @@
+{
+  "name": "@edge-search/bench",
+  "private": true,
+  "type": "module",
+  "description": "Benchmarks, data generator and relevance evaluation for edge-search.",
+  "dependencies": {
+    "@edge-search/core": "workspace:^",
+    "@edge-search/memory": "workspace:^",
+    "@edge-search/sqlite": "workspace:^",
+    "@edge-search/sharded": "workspace:^"
+  }
+}

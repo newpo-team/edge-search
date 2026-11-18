@@ -1,0 +1,1056 @@
+/**
+ * Backend `sqlite`: SQLite FTS5 on Cloudflare D1 or Durable Object SQLite (or node:sqlite).
+ *
+ * How a search runs (one round trip in the common case):
+ * - **Relevance** comes from FTS5's own `ORDER BY rank` with per-field BM25 weights. D1 bills only the rows FTS5 hands
+ *   back (≈ the page size), but FTS5 scores every match internally, so latency grows with the match count.
+ * - **Counts and facets** come from a *window*: the `window` most recently inserted matches (default 1,000). When a
+ *   query matches fewer, counts and facets are exact; otherwise `total` is extrapolated from the window's density over
+ *   the id range and facet counts are scaled from the window (`totalExact` / `facetsExact` = false). This bounds rows
+ *   read per query at roughly `window × (1 + facets)` however broad the query is.
+ * - **Sorting** by a field is exact: narrow queries sort the window; broad ones walk the field's B-tree index and probe
+ *   FTS5 per row until the page is full.
+ * - **Typos**: query terms missing from the index (fts5vocab lookup in the same round trip) are corrected against a
+ *   vocabulary table (`refreshTerms()`), costing two extra round trips only for those queries.
+ *
+ * @module
+ */
+import {
+  annotate,
+  bestCorrection,
+  checkFacets,
+  checkSort,
+  decodeCursor,
+  DEFAULT_FACET_LIMIT,
+  docId,
+  encodeCursor,
+  makeMatcher,
+  normalize,
+  surfaceForm,
+  ms,
+  normalizeFilters,
+  now,
+  paging,
+  parseQuery,
+  project,
+  queryKey,
+  resolveSchema,
+  scaleFacets,
+  SearchError,
+  sortValue,
+  storedPart,
+  textOf,
+  topValues,
+  typoBudget,
+  valuesOf,
+  type Doc,
+  type KeywordFilter,
+  type NormalizedFilter,
+  type ParsedQuery,
+  type RangeFilter,
+  type ResolvedSchema,
+  type SearchHit,
+  type SearchIndex,
+  type SearchRequest,
+  type SearchResponse,
+  type SearchSchema,
+  type SortKey,
+  type WriteResult,
+} from '@edge-search/core';
+import type { SqlDriver, SqlResult, SqlStatement } from './driver.js';
+import {
+  ALL_TOKEN,
+  createStatements,
+  FORMAT,
+  ftsQuote,
+  indexStatement,
+  jsonPath,
+  kwToken,
+  layout,
+  type Layout,
+} from './layout.js';
+
+export interface SqliteIndexOptions<D extends Doc = Doc> {
+  driver: SqlDriver;
+  /** Index name; prefixes every table (`[A-Za-z][A-Za-z0-9_]*`, ≤ 41 chars). */
+  name: string;
+  schema: SearchSchema<D>;
+  /** FTS5 prefix indexes (term lengths) for fast prefix queries. Default `[2, 3]`; `false` = none (smaller index). */
+  prefixIndex?: readonly number[] | false;
+  /**
+   * Create a B-tree index on sortable fields (true = all, or a list). Each index costs one extra row written per
+   * document; without one, sorting a broad query by that field scans every match. Default true.
+   */
+  indexSortable?: boolean | readonly string[];
+  /** Matches examined for counts / facets / sorted narrow queries (default 1,000). Rows read scale with it. */
+  window?: number;
+  /** Target size of one write statement's JSON payload in bytes (default 256 KiB; D1 allows 2 MB per value). */
+  batchBytes?: number;
+  /** Max documents per write statement (default 500). */
+  batchDocs?: number;
+  /** Write statements per round trip (default 4). */
+  chunksPerTrip?: number;
+  /**
+   * On a schema change that needs a reindex (text fields, filterable fields or text options changed): `'throw'`
+   * (default) or `'reindex'` (re-tokenize every stored document while opening — rows written ≈ 2 × documents).
+   */
+  onSchemaChange?: 'throw' | 'reindex';
+}
+
+/** What `stats()` reports. */
+export interface SqliteStats {
+  docs: number;
+  version: number;
+  bytes: number | null;
+  terms: number;
+  facetsAt: string | null;
+  termsAt: string | null;
+}
+
+type CursorState = { r: number; s?: number; v?: Array<number | string | null> };
+
+interface Expansion {
+  /** include term index → alternatives (terms; prefix terms end with '*'). */
+  alts: string[][];
+  corrections: Map<string, string>;
+  matchTerms: Set<string>;
+  prefixes: string[];
+}
+
+const MIGRATIONS: Record<number, (l: Layout) => SqlStatement[]> = {
+  // 1: initial layout (created by createStatements).
+};
+
+export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
+  readonly backend = 'sqlite' as const;
+  readonly name: string;
+  readonly schema: SearchSchema<D>;
+  readonly resolved: ResolvedSchema<D>;
+  readonly layout: Layout;
+  version = '0';
+  private readonly driver: SqlDriver;
+  private readonly opts: Required<Omit<SqliteIndexOptions<D>, 'driver' | 'name' | 'schema'>>;
+  private readyP: Promise<void> | null = null;
+  private keywordFields: string[];
+
+  constructor(o: SqliteIndexOptions<D>) {
+    this.driver = o.driver;
+    this.name = o.name;
+    this.schema = o.schema;
+    this.resolved = resolveSchema(o.schema);
+    this.opts = {
+      prefixIndex: o.prefixIndex ?? [2, 3],
+      indexSortable: o.indexSortable ?? true,
+      window: Math.max(10, Math.floor(o.window ?? 1000)),
+      batchBytes: Math.min(1_800_000, o.batchBytes ?? 256 * 1024),
+      batchDocs: Math.max(1, o.batchDocs ?? 500),
+      chunksPerTrip: Math.max(1, o.chunksPerTrip ?? 4),
+      onSchemaChange: o.onSchemaChange ?? 'throw',
+    };
+    this.layout = layout(o.name, this.resolved, this.opts.indexSortable);
+    this.keywordFields = [...this.resolved.filterable];
+  }
+
+  /** Creates or migrates the tables (idempotent; every method calls it once). */
+  ready(): Promise<void> {
+    if (!this.readyP) this.readyP = this.init().catch((e) => ((this.readyP = null), Promise.reject(e)));
+    return this.readyP;
+  }
+
+  // ---------------------------------------------------------------------------------------------------- schema ----
+
+  private async init(): Promise<void> {
+    const l = this.layout;
+    const [probe] = await this.driver.batch([
+      { sql: `SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`, params: [l.meta] },
+    ]);
+    if (!probe!.rows.length) {
+      await this.driver.batch([
+        ...createStatements(l, this.opts),
+        {
+          sql: `INSERT OR IGNORE INTO ${l.meta} (key, value) VALUES ('format', ?), ('fingerprint', ?), ('schema', ?), ('docs', 0), ('version', 0)`,
+          params: [FORMAT, this.resolved.fingerprint, JSON.stringify(this.describe())],
+        },
+      ]);
+      return;
+    }
+    const meta = await this.meta();
+    let format = Number(meta.get('format') ?? 1);
+    if (format > FORMAT) throw new SearchError('schema_mismatch', `index ${this.name} uses storage format ${format}; upgrade edge-search`);
+    while (format < FORMAT) {
+      const step = MIGRATIONS[format + 1];
+      if (step) await this.driver.batch(step(l));
+      format++;
+      await this.driver.batch([{ sql: `UPDATE ${l.meta} SET value = ? WHERE key = 'format'`, params: [format] }]);
+    }
+    if (meta.get('fingerprint') !== this.resolved.fingerprint) await this.migrateSchema(meta);
+    else if (this.opts.indexSortable !== false) {
+      // Indexes requested after creation: cheap to add, idempotent.
+      await this.driver.batch([...l.indexed].map((f) => indexStatement(l, f)));
+    }
+  }
+
+  private describe() {
+    const s = this.resolved;
+    return {
+      fields: s.textFields,
+      filterable: [...s.filterable].sort(),
+      sortable: [...s.sortable].sort(),
+      text: s.analyzer.options,
+    };
+  }
+
+  /** Applies a schema change: cheap changes in place, others need a reindex. */
+  private async migrateSchema(meta: Map<string, unknown>): Promise<void> {
+    const l = this.layout;
+    const before = JSON.parse(String(meta.get('schema') ?? '{}')) as ReturnType<SqliteIndex['describe']>;
+    const now_ = this.describe();
+    const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+    const needsReindex =
+      !same(before.fields, now_.fields) || !same(before.filterable, now_.filterable) || !same(
+        { ...before.text, synonyms: undefined },
+        { ...now_.text, synonyms: undefined },
+      );
+    // New sortable fields: add the column and backfill it from the stored body (rows written ≈ documents).
+    const stmts: SqlStatement[] = [];
+    const cols = (await this.driver.batch([{ sql: `SELECT name FROM pragma_table_info(?)`, params: [l.docs] }]))[0]!.rows.map(
+      (r) => String(r.name),
+    );
+    for (const [field, col] of l.sortCols) {
+      if (cols.includes(col)) continue;
+      stmts.push({ sql: `ALTER TABLE ${l.docs} ADD COLUMN ${col}` });
+      stmts.push({ sql: `UPDATE ${l.docs} SET ${col} = body ->> ${jsonPath(field)}` });
+    }
+    for (const f of l.indexed) stmts.push(indexStatement(l, f));
+    if (stmts.length) await this.driver.batch(stmts);
+    if (needsReindex) {
+      if (this.opts.onSchemaChange !== 'reindex')
+        throw new SearchError(
+          'schema_mismatch',
+          `index ${this.name}: text fields, filterable fields or text options changed; reopen with onSchemaChange: 'reindex' (re-tokenizes every document)`,
+        );
+      await this.reindexAll();
+    }
+    await this.driver.batch([
+      { sql: `UPDATE ${l.meta} SET value = ? WHERE key = 'fingerprint'`, params: [this.resolved.fingerprint] },
+      { sql: `INSERT OR REPLACE INTO ${l.meta} (key, value) VALUES ('schema', ?)`, params: [JSON.stringify(now_)] },
+    ]);
+  }
+
+  /** Rebuilds the FTS index from stored bodies, in pages (needs the text fields to be stored). */
+  async reindex(): Promise<{ docs: number }> {
+    await this.ready();
+    return this.reindexAll();
+  }
+
+  private async reindexAll(): Promise<{ docs: number }> {
+    const l = this.layout;
+    const s = this.resolved;
+    if (s.stored && !s.textFields.every((f) => s.stored!.includes(f)))
+      throw new SearchError('schema_mismatch', 'reindex needs every text field in schema.stored');
+    let after = 0;
+    let n = 0;
+    const cols = [...l.textCols, 'kw'];
+    for (;;) {
+      const [page] = await this.driver.batch([
+        { sql: `SELECT rid, body FROM ${l.docs} WHERE rid > ? ORDER BY rid LIMIT 500`, params: [after] },
+      ]);
+      const rows = page!.rows;
+      if (!rows.length) break;
+      const payload = rows.map((r) => {
+        const d = JSON.parse(String(r.body)) as Doc;
+        const t = this.tokens(d);
+        return { r: Number(r.rid), t: t.text, k: t.kw };
+      });
+      await this.driver.batch([
+        {
+          sql: `INSERT OR REPLACE INTO ${l.fts} (rowid, ${cols.join(', ')}) SELECT j.value ->> 'r', ${l.textCols.map((_, i) => `j.value -> 't' ->> ${i}`).join(', ')}, j.value ->> 'k' FROM json_each(?) j`,
+          params: [JSON.stringify(payload)],
+        },
+      ]);
+      after = Number(rows.at(-1)!.rid);
+      n += rows.length;
+    }
+    return { docs: n };
+  }
+
+  private async meta(): Promise<Map<string, unknown>> {
+    const [r] = await this.driver.batch([{ sql: `SELECT key, value FROM ${this.layout.meta}` }]);
+    return new Map(r!.rows.map((x) => [String(x.key), x.value]));
+  }
+
+  // ---------------------------------------------------------------------------------------------------- writes ----
+
+  private tokens(d: Doc): { text: string[]; kw: string } {
+    const s = this.resolved;
+    const text = s.textFields.map((f) => s.analyzer.terms(textOf(d[f])).join(' '));
+    const kw = [ALL_TOKEN];
+    for (const f of this.keywordFields) for (const v of new Set(valuesOf(d[f]))) kw.push(kwToken(f, v));
+    return { text, kw: kw.join(' ') };
+  }
+
+  private body(d: D): Doc {
+    const s = this.resolved;
+    const b = storedPart(s, d) as Doc;
+    if (s.stored) for (const f of s.facets) if (f in d && !(f in b)) b[f] = d[f];
+    return b;
+  }
+
+  async upsert(docs: Iterable<D>): Promise<WriteResult> {
+    await this.ready();
+    const l = this.layout;
+    const sortFields = [...l.sortCols.keys()];
+    // Last write wins within one call.
+    const byId = new Map<string, D>();
+    for (const d of docs) byId.set(docId(this.resolved, d), d);
+    const chunks: Array<{ ids: string[]; a: string; b: string }> = [];
+    let ids: string[] = [];
+    let a: string[] = [];
+    let b: string[] = [];
+    let bytes = 0;
+    const flush = () => {
+      if (!ids.length) return;
+      chunks.push({ ids, a: `[${a.join(',')}]`, b: `[${b.join(',')}]` });
+      ids = [];
+      a = [];
+      b = [];
+      bytes = 0;
+    };
+    for (const [id, d] of byId) {
+      const t = this.tokens(d);
+      const ja = JSON.stringify({ i: id, b: this.body(d), s: sortFields.map((f) => sortValue(d[f])) });
+      const jb = JSON.stringify({ i: id, t: t.text, k: t.kw });
+      const size = ja.length + jb.length;
+      if (size > this.opts.batchBytes * 4) throw new SearchError('too_large', `document ${id} is too large to index (${size} bytes)`);
+      if (ids.length && (bytes + size > this.opts.batchBytes || ids.length >= this.opts.batchDocs)) flush();
+      ids.push(id);
+      a.push(ja);
+      b.push(jb);
+      bytes += size;
+    }
+    flush();
+    const sortSet = sortFields.map((f) => l.sortCols.get(f)!);
+    const insertDocs =
+      `INSERT INTO ${l.docs} (id, body${sortSet.map((c) => `, ${c}`).join('')}) ` +
+      `SELECT j.value ->> 'i', j.value -> 'b'${sortSet.map((_, i) => `, j.value -> 's' ->> ${i}`).join('')} FROM json_each(?) j WHERE true ` +
+      `ON CONFLICT(id) DO UPDATE SET body = excluded.body${sortSet.map((c) => `, ${c} = excluded.${c}`).join('')}`;
+    const insertFts =
+      `INSERT OR REPLACE INTO ${l.fts} (rowid, ${[...l.textCols, 'kw'].join(', ')}) ` +
+      `SELECT d.rid, ${l.textCols.map((_, i) => `j.value -> 't' ->> ${i}`).join(', ')}, j.value ->> 'k' ` +
+      `FROM json_each(?) j JOIN ${l.docs} d ON d.id = (j.value ->> 'i')`;
+    const countNew = `UPDATE ${l.meta} SET value = value + (SELECT count(*) FROM json_each(?) j WHERE NOT EXISTS (SELECT 1 FROM ${l.docs} d WHERE d.id = j.value)) WHERE key = 'docs'`;
+    let rowsWritten = 0;
+    let rowsRead = 0;
+    for (let i = 0; i < chunks.length; i += this.opts.chunksPerTrip) {
+      const stmts: SqlStatement[] = [];
+      for (const c of chunks.slice(i, i + this.opts.chunksPerTrip)) {
+        stmts.push({ sql: countNew, params: [JSON.stringify(c.ids)] });
+        stmts.push({ sql: insertDocs, params: [c.a] });
+        stmts.push({ sql: insertFts, params: [c.b] });
+      }
+      stmts.push({ sql: `UPDATE ${l.meta} SET value = value + 1 WHERE key = 'version'` });
+      const res = await this.driver.batch(stmts);
+      for (const r of res) {
+        rowsWritten += r.rowsWritten;
+        rowsRead += r.rowsRead;
+      }
+    }
+    return { count: byId.size, rowsWritten, rowsRead };
+  }
+
+  async remove(ids: Iterable<string>): Promise<WriteResult> {
+    await this.ready();
+    const l = this.layout;
+    const all = [...new Set([...ids].map(String))];
+    let count = 0;
+    let rowsWritten = 0;
+    let rowsRead = 0;
+    for (let i = 0; i < all.length; i += 1000) {
+      const p = JSON.stringify(all.slice(i, i + 1000));
+      const res = await this.driver.batch([
+        { sql: `SELECT count(*) AS n FROM ${l.docs} WHERE id IN (SELECT value FROM json_each(?))`, params: [p] },
+        {
+          sql: `UPDATE ${l.meta} SET value = value - (SELECT count(*) FROM ${l.docs} WHERE id IN (SELECT value FROM json_each(?))) WHERE key = 'docs'`,
+          params: [p],
+        },
+        { sql: `DELETE FROM ${l.docs} WHERE id IN (SELECT value FROM json_each(?))`, params: [p] },
+        { sql: `UPDATE ${l.meta} SET value = value + 1 WHERE key = 'version'` },
+      ]);
+      count += Number(res[0]!.rows[0]?.n ?? 0);
+      for (const r of res) {
+        rowsWritten += r.rowsWritten;
+        rowsRead += r.rowsRead;
+      }
+    }
+    return { count, rowsWritten, rowsRead };
+  }
+
+  async get(ids: readonly string[]): Promise<D[]> {
+    await this.ready();
+    if (!ids.length) return [];
+    const [r] = await this.driver.batch([
+      {
+        sql: `SELECT j.value AS id, d.body FROM json_each(?) j JOIN ${this.layout.docs} d ON d.id = j.value ORDER BY j.key`,
+        params: [JSON.stringify(ids.map(String))],
+      },
+    ]);
+    return r!.rows.map((x) => storedPart(this.resolved, JSON.parse(String(x.body)) as D));
+  }
+
+  async count(): Promise<number> {
+    await this.ready();
+    return Number((await this.meta()).get('docs') ?? 0);
+  }
+
+  async stats(): Promise<SqliteStats> {
+    await this.ready();
+    const l = this.layout;
+    const [m, t] = await this.driver.batch([
+      { sql: `SELECT key, value FROM ${l.meta}` },
+      { sql: `SELECT count(*) AS n FROM ${l.terms}` },
+    ]);
+    const meta = new Map(m!.rows.map((x) => [String(x.key), x.value]));
+    return {
+      docs: Number(meta.get('docs') ?? 0),
+      version: Number(meta.get('version') ?? 0),
+      bytes: (await this.driver.size?.()) ?? null,
+      terms: Number(t!.rows[0]?.n ?? 0),
+      facetsAt: (meta.get('facets_at') as string | undefined) ?? null,
+      termsAt: (meta.get('terms_at') as string | undefined) ?? null,
+    };
+  }
+
+  /**
+   * Recomputes whole-index facet counts (used for facets of an empty, unfiltered query on indexes larger than the
+   * window). Reads every document once per facet field — run it from a cron, not per request.
+   */
+  async refreshStats(): Promise<{ rowsRead: number; rowsWritten: number }> {
+    await this.ready();
+    const l = this.layout;
+    const stmts: SqlStatement[] = [{ sql: `DELETE FROM ${l.facets}` }];
+    for (const f of this.resolved.facets)
+      stmts.push({
+        sql:
+          `INSERT INTO ${l.facets} (field, value, n) SELECT ?, ${VALUE_EXPR}, count(*) FROM ${l.docs} d, json_each(d.body, ${jsonPath(f)}) j ` +
+          `WHERE j.type NOT IN ('object', 'array', 'null') GROUP BY 2`,
+        params: [f],
+      });
+    stmts.push({
+      sql: `INSERT OR REPLACE INTO ${l.meta} (key, value) VALUES ('facets_at', ?)`,
+      params: [new Date().toISOString()],
+    });
+    return sumRows(await this.driver.batch(stmts));
+  }
+
+  /**
+   * Rebuilds the typo-candidate vocabulary from the index (terms in ≥ `minDocs` documents, text columns only).
+   * Reads one row per distinct term and column; writes one row per kept term.
+   */
+  async refreshTerms(minDocs = 2): Promise<{ terms: number; rowsRead: number; rowsWritten: number }> {
+    await this.ready();
+    const l = this.layout;
+    const res = await this.driver.batch([
+      { sql: `DELETE FROM ${l.terms}` },
+      {
+        sql:
+          `INSERT INTO ${l.terms} (lead, len, term, df) SELECT substr(term, 1, 1), length(term), term, max(doc) FROM ${l.vcol} ` +
+          `WHERE col != 'kw' AND length(term) >= 4 GROUP BY term HAVING max(doc) >= ?`,
+        params: [minDocs],
+      },
+      { sql: `SELECT count(*) AS n FROM ${l.terms}` },
+      {
+        sql: `INSERT OR REPLACE INTO ${l.meta} (key, value) VALUES ('terms_at', ?)`,
+        params: [new Date().toISOString()],
+      },
+    ]);
+    return { terms: Number(res[2]!.rows[0]?.n ?? 0), ...sumRows(res) };
+  }
+
+  /** Streams every stored document in insertion order (backups / exports), `pageSize` rows per round trip. */
+  async *export(pageSize = 1000): AsyncGenerator<D[]> {
+    await this.ready();
+    let after = 0;
+    for (;;) {
+      const [r] = await this.driver.batch([
+        { sql: `SELECT rid, body FROM ${this.layout.docs} WHERE rid > ? ORDER BY rid LIMIT ?`, params: [after, pageSize] },
+      ]);
+      if (!r!.rows.length) return;
+      yield r!.rows.map((x) => JSON.parse(String(x.body)) as D);
+      after = Number(r!.rows.at(-1)!.rid);
+    }
+  }
+
+  // ---------------------------------------------------------------------------------------------------- search ----
+
+  async search(req: SearchRequest = {}): Promise<SearchResponse<D>> {
+    const t0 = now();
+    await this.ready();
+    const s = this.resolved;
+    const filters = normalizeFilters(s, req.filters);
+    const sort = checkSort(s, req.sort);
+    const facetFields = checkFacets(s, req.facets);
+    const { limit, page, offset } = paging(req);
+    const parsed = parseQuery(req.q, s.analyzer, { prefix: req.prefix });
+    const key = queryKey(req);
+    const after = req.cursor ? decodeCursor<CursorState>(key, req.cursor) : null;
+    const fuzzy = req.fuzzy !== false;
+    const stats = { rowsRead: 0, statements: 0, trips: 0 };
+    const run = async (stmts: SqlStatement[]) => {
+      const r = await this.driver.batch(stmts);
+      stats.trips++;
+      stats.statements += stmts.length;
+      for (const x of r) stats.rowsRead += x.rowsRead;
+      return r;
+    };
+    if (parsed.onlyStopWords) return this.empty(limit, t0, stats);
+
+    let exp = this.expansion(parsed, new Map());
+    const checks = fuzzy ? this.vocabChecks(parsed) : [];
+    const ctx: QueryCtx = { parsed, filters, sort, facetFields, limit, offset, after, req, mode: 'and' };
+
+    let plan = this.plan(ctx, exp);
+    let res = await run([...(checks.length ? [this.vocabStatement(checks)] : []), ...plan.statements]);
+    if (checks.length) {
+      const found = new Set(res[0]!.rows.map((r) => String(r.q)));
+      res = res.slice(1);
+      const missing = checks.filter((c) => !found.has(c.term));
+      if (missing.length) {
+        const corrections = await this.corrections(missing, run);
+        if (corrections.size) {
+          exp = this.expansion(parsed, corrections);
+          plan = this.plan(ctx, exp);
+          res = await run(plan.statements);
+        }
+      }
+    }
+    let out = plan.read(res);
+    // Nothing matches every word: fall back to documents matching any of them (ranked by BM25).
+    if (out.total === 0 && parsed.include.length > 1 && !after) {
+      ctx.mode = 'or';
+      plan = this.plan(ctx, exp);
+      out = plan.read(await run(plan.statements));
+    }
+    // A broad sorted query: the window was too small to sort exactly; walk the sort index instead.
+    if (out.needsBroadSort) {
+      const broad = this.broadSortPlan(ctx, exp);
+      out = { ...out, ...broad.read(await run(broad.statements)) };
+    }
+
+    const matcher = makeMatcher(exp.matchTerms, exp.prefixes);
+    const hits: SearchHit<D>[] = out.rows.map((row) => {
+      const body = JSON.parse(String(row.body)) as D;
+      const hit: SearchHit<D> = { id: String(row.id), score: row.score };
+      const shown = project(storedPart(s, body), req.fields);
+      if (shown) hit.doc = shown;
+      if (sort.length) hit.sort = row.sort ?? [];
+      Object.assign(hit, annotate(body, s.textFields, s.analyzer, matcher, req));
+      return hit;
+    });
+    const total = Math.max(out.total, offset + hits.length);
+    const pages = Math.max(1, Math.ceil(total / limit));
+    if (!after && !hits.length && page > 1 && out.total > 0 && page > pages) return this.search({ ...req, page: pages });
+    const last = out.rows.at(-1);
+    const response: SearchResponse<D> = {
+      hits,
+      facets: out.facets,
+      total,
+      totalExact: out.totalExact,
+      facetsExact: out.facetsExact,
+      page: after ? 0 : page,
+      pages,
+      limit,
+      cursor: last && out.hasMore ? encodeCursor(key, last.cursor) : null,
+      took: ms(now() - t0),
+      version: out.version,
+      meta: { rowsRead: stats.rowsRead, statements: stats.statements, roundTrips: stats.trips },
+    };
+    if (exp.corrections.size) response.suggestion = this.suggestion(parsed, exp.corrections);
+    this.version = out.version;
+    return response;
+  }
+
+  private empty(limit: number, t0: number, stats: { rowsRead: number; statements: number }): SearchResponse<D> {
+    return {
+      hits: [],
+      facets: {},
+      total: 0,
+      totalExact: true,
+      facetsExact: true,
+      page: 1,
+      pages: 1,
+      limit,
+      cursor: null,
+      took: ms(now() - t0),
+      version: this.version,
+      meta: { ...stats },
+    };
+  }
+
+  private suggestion(p: ParsedQuery, corrections: Map<string, string>): string {
+    return p.include
+      .map((t) =>
+        t.terms.some((x) => corrections.has(x))
+          ? t.terms.map((x) => (corrections.has(x) ? surfaceForm(normalize(t.raw), corrections.get(x)!) : x)).join(' ')
+          : t.raw,
+      )
+      .join(' ');
+  }
+
+  /** Query terms worth checking against the vocabulary (typo candidates). */
+  private vocabChecks(p: ParsedQuery): Array<{ term: string; prefix: boolean }> {
+    const out: Array<{ term: string; prefix: boolean }> = [];
+    for (const t of p.include) {
+      if (t.phrase) continue;
+      const term = t.terms[0]!;
+      if (!typoBudget(term.length)) continue;
+      out.push({ term, prefix: t.prefix });
+    }
+    return out.slice(0, 16);
+  }
+
+  private vocabStatement(checks: Array<{ term: string; prefix: boolean }>): SqlStatement {
+    const l = this.layout;
+    const parts: string[] = [];
+    const params: unknown[] = [];
+    for (const c of checks) {
+      if (c.prefix) {
+        parts.push(`SELECT * FROM (SELECT ? AS q FROM ${l.vocab} WHERE term >= ? AND term < ? LIMIT 1)`);
+        params.push(c.term, c.term, c.term + '￿');
+      } else {
+        parts.push(`SELECT ? AS q FROM ${l.vocab} WHERE term = ?`);
+        params.push(c.term, c.term);
+      }
+    }
+    return { sql: parts.join(' UNION ALL '), params };
+  }
+
+  /** Finds corrections for missing terms (vocabulary table, or the live index when it was never refreshed). */
+  private async corrections(
+    missing: Array<{ term: string }>,
+    run: (s: SqlStatement[]) => Promise<SqlResult[]>,
+  ): Promise<Map<string, string>> {
+    const l = this.layout;
+    const stmts: SqlStatement[] = [{ sql: `SELECT value FROM ${l.meta} WHERE key = 'terms_at'` }];
+    for (const m of missing) {
+      const b = typoBudget(m.term.length);
+      const lead = String.fromCodePoint(m.term.codePointAt(0)!);
+      stmts.push({
+        sql: `SELECT term, df FROM ${l.terms} WHERE lead = ? AND len BETWEEN ? AND ?`,
+        params: [lead, m.term.length - b, m.term.length + b],
+      });
+    }
+    let res = await run(stmts);
+    const refreshed = res[0]!.rows.length > 0;
+    if (!refreshed) {
+      // Never refreshed: scan the live vocabulary for terms with the same first letter (bounded).
+      res = [
+        res[0]!,
+        ...(await run(
+          missing.map((m) => {
+            const lead = String.fromCodePoint(m.term.codePointAt(0)!);
+            const b = typoBudget(m.term.length);
+            return {
+              sql: `SELECT term, max(doc) AS df FROM (SELECT term, doc FROM ${l.vcol} WHERE term >= ? AND term < ? AND col != 'kw' LIMIT 20000) WHERE length(term) BETWEEN ? AND ? GROUP BY term`,
+              params: [lead, lead + '￿', m.term.length - b, m.term.length + b],
+            };
+          }),
+        )),
+      ];
+    }
+    const out = new Map<string, string>();
+    missing.forEach((m, i) => {
+      const cands = res[i + 1]!.rows.map((r) => ({ term: String(r.term), df: Number(r.df) }));
+      const best = bestCorrection(m.term, cands);
+      if (best) out.set(m.term, best.term);
+    });
+    return out;
+  }
+
+  private expansion(p: ParsedQuery, corrections: Map<string, string>): Expansion {
+    const s = this.resolved;
+    const matchTerms = new Set<string>();
+    const prefixes: string[] = [];
+    const alts = p.include.map((t) => {
+      if (t.phrase) {
+        t.terms.forEach((x) => matchTerms.add(x));
+        return [ftsQuote(t.terms.join(' '))];
+      }
+      const base = t.terms[0]!;
+      const fixed = corrections.get(base);
+      const words = [fixed ?? base, ...s.analyzer.synonyms(base)];
+      if (fixed) words.push(...s.analyzer.synonyms(fixed));
+      const out: string[] = [];
+      for (const w of new Set(words)) {
+        matchTerms.add(w);
+        if (t.prefix && w !== base && !fixed) out.push(ftsQuote(w));
+        else if (t.prefix) {
+          out.push(`${ftsQuote(w)}*`);
+          prefixes.push(w);
+        } else out.push(ftsQuote(w));
+      }
+      return out;
+    });
+    return { alts, corrections, matchTerms, prefixes };
+  }
+
+  /** The FTS5 MATCH expression, or null when the query has no text and no keyword filters. */
+  private matchExpr(ctx: QueryCtx, exp: Expansion): string | null {
+    const l = this.layout;
+    const cols = `{${l.textCols.join(' ')}}`;
+    const positive: string[] = [];
+    const negative: string[] = [];
+    if (exp.alts.length) {
+      const groups = exp.alts.map((a) => (a.length > 1 ? `(${a.join(' OR ')})` : a[0]!));
+      positive.push(`${cols} : (${groups.join(ctx.mode === 'or' ? ' OR ' : ' AND ')})`);
+    }
+    for (const f of ctx.filters) {
+      if (f.op === 'range') continue;
+      const toks = f.values.map((v) => ftsQuote(kwToken(f.field, v)));
+      if (f.op === 'not') negative.push(`kw : (${toks.join(' OR ')})`);
+      else positive.push(`kw : (${toks.join(f.op === 'any' ? ' OR ' : ' AND ')})`);
+    }
+    for (const t of ctx.parsed.exclude) negative.push(`${cols} : ${ftsQuote(t.terms.join(' '))}`);
+    if (!positive.length && !negative.length) return null;
+    if (!positive.length) positive.push(`kw : ${ALL_TOKEN}`);
+    let e = positive.map((p) => `(${p})`).join(' AND ');
+    if (negative.length) e = `(${e}) NOT (${negative.map((n) => `(${n})`).join(' OR ')})`;
+    return e;
+  }
+
+  private rangeSql(filters: readonly NormalizedFilter[], alias: string, params: unknown[]): string {
+    const parts: string[] = [];
+    for (const f of filters as RangeFilter[]) {
+      if (f.op !== 'range') continue;
+      const c = `${alias}.${this.layout.sortCols.get(f.field)!}`;
+      for (const [k, op] of [
+        ['gt', '>'],
+        ['gte', '>='],
+        ['lt', '<'],
+        ['lte', '<='],
+      ] as const) {
+        if (f[k] === undefined) continue;
+        parts.push(`${c} ${op} ?`);
+        params.push(f[k]);
+      }
+    }
+    return parts.join(' AND ');
+  }
+
+  private weights(): string {
+    return `bm25(${[...this.resolved.weights.map((w) => w.toFixed(4)), '0'].join(', ')})`;
+  }
+
+  /** Builds the statements of one search and a reader for their results. */
+  private plan(ctx: QueryCtx, exp: Expansion): Plan {
+    const l = this.layout;
+    const W = this.opts.window;
+    const m = this.matchExpr(ctx, exp);
+    const hasRange = ctx.filters.some((f) => f.op === 'range');
+    const hasText = exp.alts.length > 0;
+    const stmts: SqlStatement[] = [];
+
+    // 1. meta: data version, document count.
+    stmts.push({ sql: `SELECT key, value FROM ${l.meta} WHERE key IN ('version', 'docs', 'facets_at')` });
+
+    // 2. window: count, id range, facets.
+    const wp: unknown[] = [];
+    let windowSql: string;
+    if (m) {
+      const rs = hasRange ? this.rangeSql(ctx.filters, 'd', wp) : '';
+      windowSql = hasRange
+        ? `SELECT f.rowid AS rid FROM ${l.fts} f CROSS JOIN ${l.docs} d ON d.rid = f.rowid WHERE ${l.fts} MATCH ? AND ${rs} ORDER BY f.rowid DESC LIMIT ?`
+        : `SELECT f.rowid AS rid FROM ${l.fts} f WHERE ${l.fts} MATCH ? ORDER BY f.rowid DESC LIMIT ?`;
+      if (hasRange) wp.unshift(m);
+      else wp.push(m);
+      wp.push(W + 1);
+    } else {
+      const rs = this.rangeSql(ctx.filters, 'd', wp);
+      windowSql = `SELECT d.rid AS rid FROM ${l.docs} d ${rs ? `WHERE ${rs}` : ''} ORDER BY d.rid DESC LIMIT ?`;
+      wp.push(W + 1);
+    }
+    const useStats = !m && !hasRange && ctx.facetFields.length > 0;
+    const facetLimit = ctx.req.facetLimit ?? DEFAULT_FACET_LIMIT;
+    let wsql = `WITH m AS MATERIALIZED (${windowSql}) SELECT 'n' AS k, NULL AS v, count(*) AS n, min(rid) AS r, (SELECT max(rid) FROM ${l.docs}) AS mx, (SELECT min(rid) FROM ${l.docs}) AS mn FROM m`;
+    ctx.facetFields.forEach((f, i) => {
+      wsql += ` UNION ALL SELECT * FROM (SELECT 'f${i}', ${VALUE_EXPR}, count(*), NULL, NULL, NULL FROM m JOIN ${l.docs} d ON d.rid = m.rid, json_each(d.body, ${jsonPath(f)}) j WHERE j.type NOT IN ('object', 'array', 'null') GROUP BY 2 ORDER BY 3 DESC, 2 LIMIT ?)`;
+      wp.push(facetLimit);
+    });
+    stmts.push({ sql: wsql, params: wp });
+    if (useStats)
+      stmts.push({
+        sql: `SELECT field AS k, value AS v, n FROM ${l.facets} WHERE field IN (SELECT value FROM json_each(?)) ORDER BY n DESC, value`,
+        params: [JSON.stringify(ctx.facetFields)],
+      });
+
+    // 3. hits.
+    const hp: unknown[] = [];
+    const take = ctx.limit + 1;
+    const skip = ctx.after ? 0 : ctx.offset;
+    let hitsSql: string;
+    let kind: 'rank' | 'rid' | 'sort';
+    const bodyCols = `d.id AS id, d.body AS body`;
+    if (ctx.sort.length) {
+      kind = 'sort';
+      const sortCols = ctx.sort.map((k) => `d.${l.sortCols.get(k.field)!}`);
+      const sel = sortCols.map((c, i) => `${c} AS s${i}`).join(', ');
+      const cur = ctx.after ? this.sortCursorSql(ctx.sort, ctx.after, hp) : '';
+      const order = this.sortOrder(ctx.sort);
+      if (m) {
+        // Narrow plan: sort the window (exact when the window holds every match; checked when reading).
+        const ip: unknown[] = [];
+        const inner = windowSql;
+        ip.push(...wp.slice(0, wp.length - ctx.facetFields.length));
+        hitsSql = `WITH m AS MATERIALIZED (${inner}) SELECT d.rid AS rid, ${bodyCols}, ${sel} FROM m JOIN ${l.docs} d ON d.rid = m.rid ${cur ? `WHERE ${cur}` : ''} ORDER BY ${order} LIMIT ? OFFSET ?`;
+        hp.unshift(...ip);
+      } else {
+        const rp: unknown[] = [];
+        const rs = this.rangeSql(ctx.filters, 'd', rp);
+        const where = [rs, cur].filter(Boolean).join(' AND ');
+        hitsSql = `SELECT d.rid AS rid, ${bodyCols}, ${sel} FROM ${l.docs} d ${where ? `WHERE ${where}` : ''} ORDER BY ${order} LIMIT ? OFFSET ?`;
+        hp.unshift(...rp);
+      }
+      hp.push(take, skip);
+    } else if (hasText) {
+      kind = 'rank';
+      const rp: unknown[] = [];
+      const rs = hasRange ? this.rangeSql(ctx.filters, 'd2', rp) : '';
+      const cur = ctx.after ? `AND (f.rank > ? OR (f.rank = ? AND f.rowid > ?))` : '';
+      const curP = ctx.after ? [ctx.after.s ?? 0, ctx.after.s ?? 0, ctx.after.r] : [];
+      const from = hasRange ? `${l.fts} f CROSS JOIN ${l.docs} d2 ON d2.rid = f.rowid` : `${l.fts} f`;
+      hitsSql =
+        `SELECT h.rid AS rid, h.rank AS rank, ${bodyCols} FROM (SELECT f.rowid AS rid, f.rank AS rank FROM ${from} ` +
+        `WHERE ${l.fts} MATCH ? AND f.rank MATCH ? ${rs ? `AND ${rs}` : ''} ${cur} ORDER BY f.rank LIMIT ? OFFSET ?) h ` +
+        `JOIN ${l.docs} d ON d.rid = h.rid ORDER BY h.rank, h.rid`;
+      hp.push(m, this.weights(), ...rp, ...curP, take, skip);
+    } else {
+      kind = 'rid';
+      const cur = ctx.after ? ctx.after.r : 0;
+      if (m) {
+        const rp: unknown[] = [];
+        const rs = hasRange ? this.rangeSql(ctx.filters, 'd2', rp) : '';
+        const from = hasRange ? `${l.fts} f CROSS JOIN ${l.docs} d2 ON d2.rid = f.rowid` : `${l.fts} f`;
+        hitsSql =
+          `SELECT h.rid AS rid, ${bodyCols} FROM (SELECT f.rowid AS rid FROM ${from} WHERE ${l.fts} MATCH ? ${rs ? `AND ${rs}` : ''} ` +
+          `AND f.rowid > ? ORDER BY f.rowid LIMIT ? OFFSET ?) h JOIN ${l.docs} d ON d.rid = h.rid ORDER BY h.rid`;
+        hp.push(m, ...rp, cur, take, skip);
+      } else {
+        const rp: unknown[] = [];
+        const rs = this.rangeSql(ctx.filters, 'd', rp);
+        hitsSql = `SELECT d.rid AS rid, ${bodyCols} FROM ${l.docs} d WHERE d.rid > ? ${rs ? `AND ${rs}` : ''} ORDER BY d.rid LIMIT ? OFFSET ?`;
+        hp.push(cur, ...rp, take, skip);
+      }
+    }
+    stmts.push({ sql: hitsSql, params: hp });
+
+    const read = (res: SqlResult[]): PlanResult => {
+      const meta = new Map(res[0]!.rows.map((x) => [String(x.key), x.value]));
+      const docs = Number(meta.get('docs') ?? 0);
+      const win = res[1]!.rows;
+      const head = win.find((x) => x.k === 'n')!;
+      const n = Number(head.n);
+      const complete = n <= W;
+      let total: number;
+      let totalExact = true;
+      if (!m && !hasRange) total = docs;
+      else if (complete) total = n;
+      else {
+        // Extrapolate from the window: W matches found in rids [r, mx] → density × whole rid range.
+        const r = Number(head.r);
+        const mx = Number(head.mx);
+        const mn = Number(head.mn);
+        total = Math.round(W * ((mx - mn + 1) / Math.max(1, mx - r + 1)));
+        total = Math.max(W + 1, Math.min(total, docs));
+        totalExact = false;
+      }
+      let facets: Record<string, Record<string, number>> = {};
+      let facetsExact = complete || (!m && !hasRange && useStats);
+      const statsRows = useStats ? res[2]!.rows : [];
+      const hasStats = useStats && meta.get('facets_at') != null;
+      ctx.facetFields.forEach((f, i) => {
+        if (hasStats && !complete) {
+          facets[f] = topValues(
+            statsRows.filter((x) => x.k === f).map((x) => [String(x.v), Number(x.n)] as [string, number]),
+            facetLimit,
+          );
+        } else {
+          facets[f] = topValues(
+            win.filter((x) => x.k === `f${i}`).map((x) => [String(x.v), Number(x.n)] as [string, number]),
+            facetLimit,
+          );
+        }
+      });
+      if (!complete && !hasStats) {
+        facets = scaleFacets(facets, total / W);
+        facetsExact = false;
+      }
+      if (!complete && hasStats) facetsExact = false; // as of the last refreshStats()
+      const hitRows = res[useStats ? 3 : 2]!.rows;
+      const hasMore = hitRows.length > ctx.limit;
+      const rows = hitRows.slice(0, ctx.limit).map((x) => {
+        const rid = Number(x.rid);
+        if (kind === 'rank') {
+          const rank = Number(x.rank);
+          return { id: String(x.id), body: x.body, score: round(-rank), cursor: { r: rid, s: rank } as CursorState };
+        }
+        if (kind === 'sort') {
+          const sv = ctx.sort.map((_, i) => (x[`s${i}`] ?? null) as number | string | null);
+          return { id: String(x.id), body: x.body, score: 0, sort: sv, cursor: { r: rid, v: sv } as CursorState };
+        }
+        return { id: String(x.id), body: x.body, score: 0, cursor: { r: rid } as CursorState };
+      });
+      return {
+        rows,
+        hasMore,
+        total,
+        totalExact,
+        facets,
+        facetsExact,
+        version: String(meta.get('version') ?? '0'),
+        needsBroadSort: kind === 'sort' && !!m && !complete,
+      };
+    };
+    return { statements: stmts, read };
+  }
+
+  /**
+   * Exact sort for broad queries: walk docs in sort order (the first key's B-tree index when present), probing FTS5
+   * per row until the page is full. Ascending keys put nulls last, so the non-null and null parts run as two
+   * statements (each index-ordered) and are concatenated.
+   */
+  private broadSortPlan(ctx: QueryCtx, exp: Expansion): { statements: SqlStatement[]; read: (r: SqlResult[]) => Partial<PlanResult> } {
+    const l = this.layout;
+    const m = this.matchExpr(ctx, exp)!;
+    const sortCols = ctx.sort.map((k) => `d.${l.sortCols.get(k.field)!}`);
+    const sel = sortCols.map((c, i) => `${c} AS s${i}`).join(', ');
+    const first = sortCols[0]!;
+    const asc = ctx.sort[0]!.dir !== 'desc';
+    const want = (ctx.after ? 0 : ctx.offset) + ctx.limit + 1;
+    const part = (extra: string, order: string): SqlStatement => {
+      const p: unknown[] = [];
+      const rs = this.rangeSql(ctx.filters, 'd', p);
+      const cur = ctx.after ? this.sortCursorSql(ctx.sort, ctx.after, p) : '';
+      p.push(m, want);
+      const where = [rs, cur, extra, `EXISTS (SELECT 1 FROM ${l.fts} f WHERE ${l.fts} MATCH ? AND f.rowid = d.rid)`]
+        .filter(Boolean)
+        .join(' AND ');
+      return {
+        sql: `SELECT d.rid AS rid, d.id AS id, d.body AS body, ${sel} FROM ${l.docs} d WHERE ${where} ORDER BY ${order} LIMIT ?`,
+        params: p,
+      };
+    };
+    const rest = this.sortOrder(ctx.sort.slice(1)).replace(/^, /, '');
+    const statements = asc
+      ? [part(`${first} IS NOT NULL`, `${first}, ${rest}`), part(`${first} IS NULL`, rest)]
+      : [part('', this.sortOrder(ctx.sort))];
+    return {
+      statements,
+      read: (res) => {
+        const all = res.flatMap((r) => r.rows).slice(ctx.after ? 0 : ctx.offset);
+        return {
+          hasMore: all.length > ctx.limit,
+          rows: all.slice(0, ctx.limit).map((x) => {
+            const sv = ctx.sort.map((_, i) => (x[`s${i}`] ?? null) as number | string | null);
+            return { id: String(x.id), body: x.body, score: 0, sort: sv, cursor: { r: Number(x.rid), v: sv } };
+          }),
+          needsBroadSort: false,
+        };
+      },
+    };
+  }
+
+  /** ORDER BY for sort keys: nulls last in both directions, then insertion order. */
+  private sortOrder(sort: readonly SortKey[]): string {
+    const l = this.layout;
+    const parts = sort.map((k) => {
+      const c = `d.${l.sortCols.get(k.field)!}`;
+      return k.dir === 'desc' ? `${c} DESC` : `${c} IS NULL, ${c}`;
+    });
+    return [...parts, 'd.rid'].join(', ');
+  }
+
+  /** WHERE clause selecting rows strictly after a cursor in `sortOrder` order. */
+  private sortCursorSql(sort: readonly SortKey[], after: CursorState, params: unknown[]): string {
+    const l = this.layout;
+    const v = after.v ?? [];
+    // Lexicographic "after" over (k1, k2, …, rid) with nulls last.
+    const ors: string[] = [];
+    for (let i = 0; i <= sort.length; i++) {
+      const ands: string[] = [];
+      for (let j = 0; j < i; j++) {
+        const c = `d.${l.sortCols.get(sort[j]!.field)!}`;
+        if (v[j] === null || v[j] === undefined) ands.push(`${c} IS NULL`);
+        else {
+          ands.push(`${c} = ?`);
+          params.push(v[j]);
+        }
+      }
+      if (i === sort.length) {
+        ands.push(`d.rid > ?`);
+        params.push(after.r);
+      } else {
+        const k = sort[i]!;
+        const c = `d.${l.sortCols.get(k.field)!}`;
+        const x = v[i];
+        if (x === null || x === undefined) continue; // nothing sorts after null except equal nulls (handled above)
+        if (k.dir === 'desc') {
+          ands.push(`(${c} < ? OR ${c} IS NULL)`);
+        } else ands.push(`(${c} > ? OR ${c} IS NULL)`);
+        params.push(x);
+      }
+      ors.push(`(${ands.join(' AND ')})`);
+    }
+    return `(${ors.join(' OR ')})`;
+  }
+}
+
+const VALUE_EXPR = `CASE j.type WHEN 'true' THEN 'true' WHEN 'false' THEN 'false' ELSE CAST(j.value AS TEXT) END`;
+
+interface QueryCtx {
+  parsed: ParsedQuery;
+  filters: NormalizedFilter[];
+  sort: SortKey[];
+  facetFields: string[];
+  limit: number;
+  offset: number;
+  after: CursorState | null;
+  req: SearchRequest;
+  mode: 'and' | 'or';
+}
+
+interface PlanRow {
+  id: string;
+  body: unknown;
+  score: number;
+  sort?: Array<number | string | null>;
+  cursor: CursorState;
+}
+
+interface PlanResult {
+  rows: PlanRow[];
+  hasMore: boolean;
+  total: number;
+  totalExact: boolean;
+  facets: Record<string, Record<string, number>>;
+  facetsExact: boolean;
+  version: string;
+  needsBroadSort: boolean;
+}
+
+interface Plan {
+  statements: SqlStatement[];
+  read: (res: SqlResult[]) => PlanResult;
+}
+
+const round = (x: number) => Math.round(x * 1e6) / 1e6;
+
+function sumRows(res: SqlResult[]): { rowsRead: number; rowsWritten: number } {
+  let rowsRead = 0;
+  let rowsWritten = 0;
+  for (const r of res) {
+    rowsRead += r.rowsRead;
+    rowsWritten += r.rowsWritten;
+  }
+  return { rowsRead, rowsWritten };
+}
+
+export type { KeywordFilter };

@@ -61,3 +61,21 @@ export function bestCorrection(
   }
   return best;
 }
+
+/**
+ * Turns an index term (stemmed: `kubernete`, `company`) back into a word for a "did you mean" string, choosing the
+ * plural / singular form closest to what the user typed (`kubernetse` → `kubernetes`).
+ */
+export function surfaceForm(typed: string, term: string): string {
+  const cands = [term, `${term}s`, ...(term.endsWith('y') ? [`${term.slice(0, -1)}ies`] : []), `${term}es`];
+  let best = term;
+  let bestD = Infinity;
+  for (const c of cands) {
+    const d = boundedDistance(typed, c, 3) * 2 + (c.length === typed.length ? 0 : 1);
+    if (d < bestD) {
+      best = c;
+      bestD = d;
+    }
+  }
+  return best;
+}
