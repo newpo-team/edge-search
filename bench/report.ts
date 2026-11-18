@@ -7,9 +7,18 @@ import { existsSync, readFileSync } from 'node:fs';
 const PRICE = { rowRead: 0.001 / 1e6, rowWritten: 1 / 1e6, request: 0.3 / 1e6, cpuMs: 0.02 / 1e6, d1GbMonth: 0.75 };
 const CPU_MS_PER_QUERY = 1.5; // measured on Cloudflare: p50 0.9 ms, p90 2.0 ms per search request (100k run)
 
-type ByKind = Record<string, { server: { p50: number; p95: number; p99: number }; client: { p50: number }; rowsRead: { avg: number; max: number } }>;
+type ByKind = Record<
+  string,
+  { server: { p50: number; p95: number; p99: number }; client: { p50: number }; rowsRead: { avg: number; max: number } }
+>;
 type Run = { stats: { shards: Array<{ docs: number; bytes: number }> }; queries: { byKind: ByKind; reps: number } };
-type Build = { count: number; seconds: number; docsPerSecond: number; rowsWritten?: number; shards: Array<{ docs: number; bytes: number }> };
+type Build = {
+  count: number;
+  seconds: number;
+  docsPerSecond: number;
+  rowsWritten?: number;
+  shards: Array<{ docs: number; bytes: number }>;
+};
 
 const read = <T>(p: string): T | null => (existsSync(p) ? (JSON.parse(readFileSync(p, 'utf8')) as T) : null);
 const dir = new URL('./results/', import.meta.url).pathname;
@@ -27,7 +36,9 @@ const configs: Array<[string, string, number, string[]]> = [
 
 const out: string[] = [];
 out.push('### Scale × shards (local workerd D1; all 66 queries)\n');
-out.push('| Docs | Shards | Build (node) | Rows written (ingest) | Ingest cost¹ | Storage / shard | p50 | p95 | p99 | Rows read / query (avg) | $ / 1M queries² |');
+out.push(
+  '| Docs | Shards | Build (node) | Rows written (ingest) | Ingest cost¹ | Storage / shard | p50 | p95 | p99 | Rows read / query (avg) | $ / 1M queries² |',
+);
 out.push('|---|---|---|---|---|---|---|---|---|---|---|');
 for (const [label, shards, docs, builds] of configs) {
   const tag = builds.at(-1)!.replace(/^l1-(100k|1m)$/, (m) => m);
@@ -42,7 +53,9 @@ for (const [label, shards, docs, builds] of configs) {
     `| ${label} | ${shards} | ${seconds ? `${Math.round(seconds / 60) || '<1'} min (${Math.round(docs / seconds)}/s)` : '—'} | ${(rowsWritten / 1e6).toFixed(1)}M | ${usd(rowsWritten * PRICE.rowWritten)} | ${sizes.map(gb).join(' / ')} GB | ${all.server.p50} ms | ${all.server.p95} ms | ${all.server.p99} ms | ${all.rowsRead.avg.toLocaleString('en-US')} | ${usd(perMillion(all.rowsRead.avg))} |`,
   );
 }
-out.push('\n¹ At $1.00 per million rows written beyond the 50M included per month. ² Workers request + 1.5 ms CPU + rows read at list prices.\n');
+out.push(
+  '\n¹ At $1.00 per million rows written beyond the 50M included per month. ² Workers request + 1.5 ms CPU + rows read at list prices.\n',
+);
 
 out.push('### Per query class\n');
 const classes = ['keyword', 'prefix', 'filtered', 'faceted', 'typo', 'sorted', 'browse'];
@@ -77,7 +90,9 @@ out.push(`|---|${classes.map(() => '---').join('|')}|`);
 for (const [label, f] of runs) {
   const r = read<Run>(`${dir}${f}.json`);
   if (!r) continue;
-  out.push(`| ${label} | ${classes.map((c) => (r.queries.byKind[c] ? usd(perMillion(r.queries.byKind[c]!.rowsRead.avg)) : '—')).join(' | ')} |`);
+  out.push(
+    `| ${label} | ${classes.map((c) => (r.queries.byKind[c] ? usd(perMillion(r.queries.byKind[c]!.rowsRead.avg)) : '—')).join(' | ')} |`,
+  );
 }
 
 const remote = read<Run>(`${dir}remote/d1-100k.json`);
@@ -89,7 +104,10 @@ if (remote && local) {
   for (const c of classes) {
     const a = remote.queries.byKind[c];
     const b = local.queries.byKind[c];
-    if (a && b) out.push(`| ${c} | ${a.rowsRead.avg} | ${b.rowsRead.avg} | ${a.server.p50} ms | ${b.server.p50} ms | ${a.client.p50} ms |`);
+    if (a && b)
+      out.push(
+        `| ${c} | ${a.rowsRead.avg} | ${b.rowsRead.avg} | ${a.server.p50} ms | ${b.server.p50} ms | ${a.client.p50} ms |`,
+      );
   }
 }
 console.log(out.join('\n'));
