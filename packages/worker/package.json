@@ -1,0 +1,54 @@
+{
+  "name": "@edge-search/worker",
+  "version": "0.1.0",
+  "description": "A ready-to-deploy Cloudflare Worker for edge-search: HTTP API, service-binding RPC, auth, Durable Object shards, R2 ingestion and backups.",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "keywords": [
+    "search",
+    "full-text",
+    "cloudflare",
+    "workers",
+    "d1",
+    "durable-objects",
+    "fts5",
+    "bm25"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/OWNER/edge-search.git",
+    "directory": "packages/worker"
+  },
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "files": [
+    "dist",
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "clean": "rm -rf dist"
+  },
+  "publishConfig": {
+    "access": "public",
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      }
+    }
+  },
+  "dependencies": {
+    "@edge-search/core": "workspace:^",
+    "@edge-search/sqlite": "workspace:^",
+    "@edge-search/sharded": "workspace:^",
+    "@edge-search/memory": "workspace:^"
+  }
+}

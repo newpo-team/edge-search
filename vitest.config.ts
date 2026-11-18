@@ -1,0 +1,21 @@
+import { fileURLToPath } from 'node:url';
+import { defineConfig } from 'vitest/config';
+
+const src = (p: string) => fileURLToPath(new URL(p, import.meta.url));
+
+export default defineConfig({
+  resolve: {
+    alias: {
+      '@edge-search/core/testing': src('./packages/core/testing/contract.ts'),
+      '@edge-search/core': src('./packages/core/src/index.ts'),
+      '@edge-search/memory': src('./packages/backend-memory/src/index.ts'),
+      '@edge-search/sqlite/node': src('./packages/backend-sqlite/src/node.ts'),
+      '@edge-search/sqlite': src('./packages/backend-sqlite/src/index.ts'),
+      '@edge-search/sharded': src('./packages/backend-sharded/src/index.ts'),
+    },
+  },
+  test: {
+    include: ['packages/*/test/**/*.test.ts', 'bench/test/**/*.test.ts'],
+    exclude: ['**/node_modules/**', 'packages/worker/test/**'],
+  },
+});
