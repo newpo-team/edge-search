@@ -1076,7 +1076,6 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
   }
 }
 
-const VALUE_EXPR = `CASE j.type WHEN 'true' THEN 'true' WHEN 'false' THEN 'false' ELSE CAST(j.value AS TEXT) END`;
 
 /**
  * Facet counting in one pass over a set of documents: `fv` extracts every facet field's value (and JSON type) once
