@@ -1,4 +1,5 @@
 // Smoke test of the packed tarballs (CI pack job): install them in a clean project and run a search per backend.
+/* global console */
 import { DatabaseSync } from 'node:sqlite';
 import { SqliteIndex } from '@edge-search/sqlite';
 import { nodeDriver } from '@edge-search/sqlite/node';
