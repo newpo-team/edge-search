@@ -58,7 +58,9 @@ tames heavy-tailed values such as view counts.
 - **sqlite**: FTS5 returns the top `depth` BM25 candidates (default 200 per shard, at least the requested page end),
   which are re-scored in JS with the boost columns read in the same statement. A document outside the top `depth` by
   BM25 cannot be lifted into the results, which is what keeps the cost bounded (≈ `depth` extra rows read per
-  query). Raise `ranking.depth` (max 2,000) for stronger boosts. Works with `rankWindow` (candidates come from the
+  query). Raise `ranking.depth` (max 2,000) for stronger boosts. Measured at 100k postings: +0–3 ms per query in-process; on
+  D1 ≈ 2 × `depth` extra rows read (≈ +400 rows, ≈ +$0.40 per million queries per shard) plus transferring the
+  candidates' stored documents (≈ `depth` × document size) from D1 to the Worker. Works with `rankWindow` (candidates come from the
   window) and with cursors (paging stays within the re-scored candidates).
 - **sharded**: each shard re-scores its candidates; boosted scores merge like plain ones.
 
