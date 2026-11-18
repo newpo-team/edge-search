@@ -57,6 +57,33 @@ importers:
         specifier: workspace:^
         version: link:../packages/backend-sqlite
 
+  examples/d1-jobs:
+    dependencies:
+      '@edge-search/core':
+        specifier: workspace:^
+        version: link:../../packages/core
+      '@edge-search/sqlite':
+        specifier: workspace:^
+        version: link:../../packages/backend-sqlite
+
+  examples/memory-directory:
+    dependencies:
+      '@edge-search/core':
+        specifier: workspace:^
+        version: link:../../packages/core
+      '@edge-search/memory':
+        specifier: workspace:^
+        version: link:../../packages/backend-memory
+
+  examples/search-service:
+    dependencies:
+      '@edge-search/core':
+        specifier: workspace:^
+        version: link:../../packages/core
+      '@edge-search/worker':
+        specifier: workspace:^
+        version: link:../../packages/worker
+
   packages/backend-memory:
     dependencies:
       '@edge-search/core':

@@ -1,0 +1,112 @@
+# The search Worker (`@edge-search/worker`)
+
+A ready-to-deploy Worker that serves one or more indexes over HTTP and service-binding RPC.
+
+## Deploy
+
+```sh
+cp packages/worker/wrangler.example.jsonc wrangler.jsonc   # edit bindings + SEARCH_CONFIG
+wrangler d1 create search-jobs-0                            # one per D1 shard
+wrangler r2 bucket create search-data                       # staging / exports / memory snapshots
+wrangler queues create search-ingest                        # optional: bulk ingestion
+wrangler secret put SEARCH_ADMIN_KEYS                       # comma-separated, read + write
+wrangler secret put SEARCH_KEYS                             # comma-separated, search only
+wrangler deploy
+```
+
+Or build your own entry with code-defined config:
+
+```ts
+import { createSearchWorker, SearchRpc, SearchShard } from '@edge-search/worker';
+export { SearchShard };
+const app = createSearchWorker({
+  bucket: 'DATA',
+  queue: 'INGEST',
+  indexes: { jobs: { backend: 'd1', d1: ['JOBS_0', 'JOBS_1'], schema } },
+});
+export default app.handler;
+export class Search extends SearchRpc {}
+```
+
+## Index layouts
+
+| `backend`        | Config                                                        | Notes                                                                                                               |
+| ---------------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `d1`             | `d1: ['DB']` or `['S0', 'S1', …]`, `readReplicas?`, `sqlite?` | one database or D1 shards; `readReplicas` reads through D1 sessions                                                 |
+| `durable-object` | `binding: 'SHARDS'`, `shards: N`, `sqlite?`                   | N `SearchShard` objects named `<index>:<i>`; the search runs inside each object                                     |
+| `memory`         | `bucket: 'DATA'`, `source: 'prefix/'`                         | built from NDJSON objects under `source`; snapshot at `<index>/<version>/memory.json.gz`, pointer `<index>/CURRENT` |
+
+Common options: `public` (search without a key), `cacheTtl` (cache GET searches at the edge, seconds), `timeoutMs`
+(per shard). `sqlite` passes [SqliteIndex options](api.md#edge-searchsqlite) (`window`, `prefixIndex`,
+`indexSortable`, `onSchemaChange`).
+
+## HTTP API
+
+All responses are JSON. Errors: `{"error": {"code", "message"}}` (400 validation, 401 no/invalid key, 403 search key
+on a write, 404 unknown index/route, 409 schema mismatch, 413 too large, 502 storage).
+
+| Method & path                             | Key           | Body / query                                                                                                                                   |
+| ----------------------------------------- | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /health`                             | —             |                                                                                                                                                |
+| `GET /v1/indexes`                         | search        | lists indexes and schemas                                                                                                                      |
+| `GET /v1/indexes/:name/search`            | search/public | `q, limit, page, cursor, sort=field:desc,f2, facets=a,b, facetLimit, filters=<JSON>, fields=a,b, fuzzy, prefix, highlight, matches, timeoutMs` |
+| `POST /v1/indexes/:name/search`           | search/public | a `SearchRequest`                                                                                                                              |
+| `GET /v1/indexes/:name/documents/:id`     | search        |                                                                                                                                                |
+| `POST /v1/indexes/:name/documents`        | admin         | JSON array or NDJSON (`content-type: application/x-ndjson`), ≤ 50 MB                                                                           |
+| `POST /v1/indexes/:name/documents/delete` | admin         | `{"ids": [...]}`                                                                                                                               |
+| `GET /v1/indexes/:name/stats`             | admin         | per-shard documents, bytes, data version                                                                                                       |
+| `POST /v1/indexes/:name/maintenance`      | admin         | `{"terms": true, "facets": true}` (default both)                                                                                               |
+| `POST /v1/indexes/:name/ingest`           | admin         | `{"prefix": "staging/"}` or `{"keys": [...]}`                                                                                                  |
+| `POST /v1/indexes/:name/export`           | admin         | `{"prefix"?: "backups/jobs/2026-11-18"}`                                                                                                       |
+| `POST /v1/indexes/:name/snapshot`         | admin         | memory indexes: rebuild from `source`, bump the version                                                                                        |
+
+Auth: `Authorization: Bearer <key>`. Keys are compared in constant time (SHA-256 digests). CORS for browser search
+is opt-in via `corsOrigins`.
+
+## Service-binding RPC
+
+```jsonc
+// caller's wrangler.jsonc
+"services": [{ "binding": "SEARCH", "service": "edge-search", "entrypoint": "SearchService" }]
+```
+
+```ts
+const r = await env.SEARCH.search('jobs', { q: 'nurse', filters: { state: 'TX' } });
+await env.SEARCH.upsert('jobs', docs);
+await env.SEARCH.remove('jobs', ['id-1']);
+await env.SEARCH.get('jobs', ['id-2']);
+await env.SEARCH.count('jobs');
+await env.SEARCH.stats('jobs');
+```
+
+Service bindings are private to your account, so RPC calls need no API key.
+
+## Bulk ingestion through R2
+
+1. Write NDJSON objects (optionally gzipped, `*.ndjson` / `*.ndjson.gz`) to the configured bucket, e.g. 10k–100k
+   documents each.
+2. `POST /v1/indexes/jobs/ingest {"prefix": "staging/2026-11-18/"}`.
+3. With a queue configured, the worker enqueues one message per object (`202 {"queued": n}`); the consumer streams
+   each object (gunzip → NDJSON line by line → upserts of 2,000 documents, routed to shards). Without a queue the
+   objects are ingested in the request.
+
+Messages are idempotent (upserts by id), so retries are safe; failures retry with exponential backoff. Throughput:
+one D1 database ingested ≈ 2,900 documents/s from a single writer in the benchmark — run one consumer per shard
+(`max_concurrency` ≈ number of shards) to load shards in parallel. Rows written ≈ 3 + (indexed sort fields) per
+document.
+
+## Backups and exports
+
+`POST /v1/indexes/:name/export` streams every stored document into gzipped NDJSON objects
+(`exports/<index>/<timestamp>/shard-000-00000.ndjson.gz`, ≤ 100k documents each, multipart above 8 MB) plus a
+`manifest.json` with the schema. An export is valid ingestion input, so restore = `ingest` of the export prefix
+into an empty index; it is also the backfill step of [rebalancing](sharding.md#rebalancing-changing-n).
+
+D1 additionally offers Time Travel (point-in-time restore of a database; see Cloudflare's D1 docs for the retention window) — useful for
+operator mistakes; exports are portable (other accounts, other backends).
+
+## Maintenance cron
+
+With a `triggers.crons` entry, the worker refreshes every sqlite index's typo vocabulary (`refreshTerms`) and
+whole-index facet counts (`refreshStats`, chunked by row ranges to stay under D1's 30 s statement limit). Set
+`maintenanceOnCron: false` to manage it yourself.

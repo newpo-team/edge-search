@@ -10,3 +10,4 @@ bench/results/raw/
 *.sqlite
 *.sqlite-*
 .DS_Store
+packs/
