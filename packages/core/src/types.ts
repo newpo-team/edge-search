@@ -1,0 +1,243 @@
+/**
+ * The backend-agnostic search API. Every backend (memory, sqlite, sharded, …) implements {@link SearchIndex} and passes
+ * the shared contract suite, so an application can move between backends without touching its search calls.
+ *
+ * @module
+ */
+
+/** A document: a flat JSON record. */
+export type Doc = Record<string, unknown>;
+
+/** A keyword or sort value. */
+export type Scalar = string | number | boolean;
+
+/** A full-text field. */
+export interface TextField {
+  /** Score multiplier for matches in this field (default 1). */
+  weight?: number;
+}
+
+/** Text analysis options shared by indexing and querying (they must match, so they live in the schema). */
+export interface TextOptions {
+  /**
+   * Words dropped from documents and queries. Default: a short English list ({@link DEFAULT_STOP_WORDS}).
+   * `false` keeps every word.
+   */
+  stopWords?: readonly string[] | false;
+  /** Light English plural stemming (`agents → agent`, `companies → company`). Default true. */
+  stemming?: boolean;
+  /**
+   * How runs of Chinese / Japanese / Thai / Lao / Khmer / Myanmar text (written without spaces) are split:
+   * `'words'` (default) uses `Intl.Segmenter` dictionary segmentation; `'bigrams'` indexes overlapping character pairs
+   * (more recall, larger index, no dictionary needed).
+   */
+  cjk?: 'words' | 'bigrams';
+  /**
+   * Query-time synonyms: token → alternative tokens (single words, applied after normalization and stemming).
+   * Declare both directions if you want them symmetric.
+   */
+  synonyms?: Record<string, readonly string[]>;
+}
+
+/** Describes the documents an index holds and how each field is used. */
+export interface SearchSchema<D extends Doc = Doc> {
+  /** Field holding the document's unique id (any scalar; stringified). */
+  id: keyof D & string;
+  /**
+   * Full-text fields and their weights. Order matters: the FIRST field is the "head" (name / title) and gets an extra
+   * boost in backends that support it when the whole query matches it exactly or as a leading phrase.
+   */
+  fields: Record<string, TextField>;
+  /** Keyword fields usable in `filters` (exact match on string | number | boolean, or arrays of them). */
+  filterable?: readonly string[];
+  /** Keyword fields whose value counts can be requested with `facets`. */
+  facets?: readonly string[];
+  /** Fields usable in `sort` and in range filters (`gte` / `lte` …); values are numbers or strings. */
+  sortable?: readonly string[];
+  /** Fields returned in `hit.doc` (default: the whole document). The id field is always kept. */
+  stored?: readonly string[];
+  /** Tokenizer options. Changing them requires a reindex. */
+  text?: TextOptions;
+}
+
+/** A filter condition on one field. */
+export type FilterCondition =
+  /** Equals this value. */
+  | Scalar
+  /** Carries ALL of these values (a document's array field must contain each). */
+  | readonly Scalar[]
+  /** Carries at least one of these values. */
+  | { any: readonly Scalar[] }
+  /** Carries all of these values. */
+  | { all: readonly Scalar[] }
+  /** Carries none of these values. */
+  | { not: readonly Scalar[] }
+  /** Range on a sortable field (bounds compare as numbers when both sides are numbers, else as strings). */
+  | RangeCondition;
+
+export interface RangeCondition {
+  gt?: number | string;
+  gte?: number | string;
+  lt?: number | string;
+  lte?: number | string;
+}
+
+export interface SortKey {
+  field: string;
+  /** Default `'asc'`. */
+  dir?: 'asc' | 'desc';
+}
+
+export interface HighlightOptions {
+  /** Fields to highlight (default: every text field that matched). */
+  fields?: readonly string[];
+  /** Markup around a match (default `<mark>` / `</mark>`). */
+  pre?: string;
+  post?: string;
+  /** Escape HTML in the source text (default true — the result is meant for innerHTML). */
+  escapeHtml?: boolean;
+  /**
+   * Field text longer than this many words is cut to a window of this size around the best match (a snippet).
+   * Default 30; 0 = never cut.
+   */
+  snippetWords?: number;
+  /** Text marking a cut (default `…`). */
+  ellipsis?: string;
+}
+
+export interface SearchRequest {
+  /**
+   * Free text. Words are ANDed; `"quoted phrases"` match in order; `-word` excludes. The last word is prefix-completed
+   * unless the query ends with a space (search-as-you-type). Empty = every document passing the filters.
+   */
+  q?: string;
+  /** field → condition. Conditions on different fields are ANDed. */
+  filters?: Record<string, FilterCondition>;
+  /** Facet fields to count over the matched set (not just the page). */
+  facets?: readonly string[];
+  /** Max values returned per facet (default 30). */
+  facetLimit?: number;
+  /** Default: relevance (score desc). Several keys = tie-breakers in order. */
+  sort?: readonly SortKey[];
+  /** 1-based page (default 1); clamped to the last page. Ignored when `cursor` is given. */
+  page?: number;
+  /** Hits per page (default 20, max 1000). */
+  limit?: number;
+  /** Opaque cursor from a previous response's `cursor`: the next page, stable under concurrent writes. */
+  cursor?: string;
+  /** Typo tolerance (default true). */
+  fuzzy?: boolean;
+  /** Prefix-complete the last query word (default true). */
+  prefix?: boolean;
+  /** Return marked-up text per matched field in `hit.highlights`. */
+  highlight?: boolean | HighlightOptions;
+  /** Return the index terms each hit matched per field in `hit.matches`. */
+  matches?: boolean;
+  /** Return only these document fields in `hit.doc` (default: all stored fields). `[]` = no doc. */
+  fields?: readonly string[];
+  /** Sharded backend: give up on a shard after this many milliseconds and return partial results. */
+  timeoutMs?: number;
+}
+
+export interface SearchHit<D extends Doc = Doc> {
+  id: string;
+  /** Relevance score (higher is better); only comparable within one response. 0 for an empty query. */
+  score: number;
+  /** The stored document (or the requested `fields` of it). */
+  doc?: D;
+  /** field → text with matches marked (when `highlight` was requested). */
+  highlights?: Record<string, string>;
+  /** field → matched index terms (when `matches` was requested). */
+  matches?: Record<string, string[]>;
+  /** The hit's sort values, one per `sort` key (only when the request had `sort`). */
+  sort?: Array<number | string | null>;
+}
+
+export interface ShardStatus {
+  shard: number;
+  ok: boolean;
+  took: number;
+  error?: string;
+}
+
+export interface SearchResponse<D extends Doc = Doc> {
+  hits: SearchHit<D>[];
+  /** field → value → count, values in descending count order. */
+  facets: Record<string, Record<string, number>>;
+  /** Number of matching documents (an estimate when `totalExact` is false). */
+  total: number;
+  /** False when `total` is an estimate (very broad queries on large indexes). */
+  totalExact: boolean;
+  /** False when facet counts were extrapolated from a sample of the matches. */
+  facetsExact: boolean;
+  page: number;
+  pages: number;
+  limit: number;
+  /** Pass as `cursor` to get the next page; null on the last page. */
+  cursor: string | null;
+  /** Milliseconds spent inside the backend. */
+  took: number;
+  /** Version of the index that answered. */
+  version: string;
+  /** "Did you mean": the query with typo corrections applied, when any were used or would help. */
+  suggestion?: string;
+  /** Sharded backend: true when at least one shard failed or timed out (results are incomplete). */
+  partial?: boolean;
+  /** Backend diagnostics (rows read, statements, per-shard status). */
+  meta?: SearchMeta;
+}
+
+export interface SearchMeta {
+  rowsRead?: number;
+  rowsWritten?: number;
+  statements?: number;
+  shards?: ShardStatus[];
+  [key: string]: unknown;
+}
+
+export interface WriteResult {
+  /** Documents written (inserted or replaced) or removed. */
+  count: number;
+  rowsWritten?: number;
+  rowsRead?: number;
+}
+
+export type BackendName = 'memory' | 'sqlite' | 'sharded' | 'segments' | (string & {});
+
+/** The one interface every backend implements. */
+export interface SearchIndex<D extends Doc = Doc> {
+  readonly backend: BackendName;
+  readonly name: string;
+  readonly schema: SearchSchema<D>;
+  /** Version of the data this index answers from. */
+  readonly version: string;
+  /** Insert or replace documents by id. */
+  upsert(docs: Iterable<D>): Promise<WriteResult>;
+  /** Remove documents by id (unknown ids are ignored). */
+  remove(ids: Iterable<string>): Promise<WriteResult>;
+  /** Fetch stored documents by id (missing ids are skipped). */
+  get(ids: readonly string[]): Promise<D[]>;
+  search(req?: SearchRequest): Promise<SearchResponse<D>>;
+  count(): Promise<number>;
+  /** Persist the index (memory: a versioned snapshot in R2). Returns the object key, or null when unsupported. */
+  snapshot?(): Promise<string | null>;
+}
+
+/** The slice of an R2 bucket binding the library uses (an `R2Bucket` satisfies it; tests use a Map-backed fake). */
+export interface BlobStore {
+  get(key: string): Promise<{ arrayBuffer(): Promise<ArrayBuffer>; body?: ReadableStream } | null>;
+  put(
+    key: string,
+    value: ArrayBuffer | ArrayBufferView | string | ReadableStream,
+    options?: {
+      httpMetadata?: { contentType?: string; contentEncoding?: string };
+      customMetadata?: Record<string, string>;
+    },
+  ): Promise<unknown>;
+  list?(options?: { prefix?: string; cursor?: string; limit?: number }): Promise<{
+    objects: Array<{ key: string; size: number }>;
+    truncated: boolean;
+    cursor?: string;
+  }>;
+  delete?(keys: string | string[]): Promise<void>;
+}

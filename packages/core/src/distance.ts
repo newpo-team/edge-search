@@ -1,0 +1,63 @@
+/**
+ * Bounded edit distance (optimal string alignment: insert, delete, substitute, swap adjacent letters) and the typo
+ * budget rule every backend applies.
+ *
+ * @module
+ */
+
+/**
+ * Edit distance with adjacent transpositions counted as one edit. Gives up early and returns `max + 1` once the
+ * distance is certain to exceed `max`.
+ */
+export function boundedDistance(a: string, b: string, max: number): number {
+  if (a === b) return 0;
+  if (Math.abs(a.length - b.length) > max) return max + 1;
+  let prev2: number[] = [];
+  let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    let best = i;
+    for (let j = 1; j <= b.length; j++) {
+      let v = Math.min(prev[j]! + 1, cur[j - 1]! + 1, prev[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1));
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) v = Math.min(v, prev2[j - 2]! + 1);
+      cur.push(v);
+      if (v < best) best = v;
+    }
+    if (best > max) return max + 1;
+    prev2 = prev;
+    prev = cur;
+  }
+  return prev[b.length]!;
+}
+
+/** Edits allowed for a query word of this length: none under 4 letters, 1 up to 7, 2 from 8. */
+export const typoBudget = (len: number): number => (len < 4 ? 0 : len < 8 ? 1 : 2);
+
+/** Score multiplier for a match reached with this many edits (exact 1, one edit 0.6, two 0.4). */
+export const typoWeight = (edits: number): number => (edits <= 0 ? 1 : edits === 1 ? 0.6 : 0.4);
+
+/**
+ * Picks the best correction for `term` among candidate vocabulary terms: the fewest edits, then the most documents,
+ * then alphabetical. Candidates must share the first letter (a typo in the first letter is rare and expensive to
+ * search for). Returns null when nothing is within the budget.
+ */
+export function bestCorrection(
+  term: string,
+  candidates: Iterable<{ term: string; df: number }>,
+): { term: string; edits: number; df: number } | null {
+  const budget = typoBudget(term.length);
+  if (!budget) return null;
+  let best: { term: string; edits: number; df: number } | null = null;
+  for (const c of candidates) {
+    if (c.term === term || c.term[0] !== term[0]) continue;
+    const d = boundedDistance(term, c.term, budget);
+    if (d > budget) continue;
+    if (
+      !best ||
+      d < best.edits ||
+      (d === best.edits && (c.df > best.df || (c.df === best.df && c.term < best.term)))
+    )
+      best = { term: c.term, edits: d, df: c.df };
+  }
+  return best;
+}

@@ -1,0 +1,65 @@
+{
+  "name": "@edge-search/core",
+  "version": "0.1.0",
+  "description": "Search API types, text analysis (incl. CJK), query parsing, filters, facets, highlighting, cursors and merging for edge-search backends.",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "keywords": [
+    "search",
+    "full-text",
+    "cloudflare",
+    "workers",
+    "d1",
+    "durable-objects",
+    "fts5",
+    "bm25"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/OWNER/edge-search.git",
+    "directory": "packages/core"
+  },
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    },
+    "./testing": {
+      "types": "./testing/contract.ts",
+      "default": "./testing/contract.ts"
+    }
+  },
+  "files": [
+    "dist",
+    "src",
+    "README.md",
+    "LICENSE",
+    "testing"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "clean": "rm -rf dist"
+  },
+  "publishConfig": {
+    "access": "public",
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "./testing": {
+        "types": "./dist/testing/contract.d.ts",
+        "default": "./dist/testing/contract.js"
+      }
+    }
+  },
+  "peerDependencies": {
+    "vitest": ">=3"
+  },
+  "peerDependenciesMeta": {
+    "vitest": {
+      "optional": true
+    }
+  }
+}

@@ -1,0 +1,51 @@
+/**
+ * Request defaults and validation shared by backends.
+ *
+ * @module
+ */
+import { SearchError } from './errors.js';
+import type { ResolvedSchema } from './schema.js';
+import type { SearchRequest, SortKey } from './types.js';
+
+export const DEFAULT_LIMIT = 20;
+export const MAX_LIMIT = 1000;
+export const DEFAULT_FACET_LIMIT = 30;
+
+export interface Paging {
+  limit: number;
+  page: number;
+  offset: number;
+}
+
+/** Clamps `limit` (1…1000, default 20) and `page` (≥ 1). */
+export function paging(req: SearchRequest): Paging {
+  const limit = Math.max(1, Math.min(MAX_LIMIT, Math.floor(req.limit ?? DEFAULT_LIMIT) || DEFAULT_LIMIT));
+  const page = Math.max(1, Math.floor(req.page ?? 1) || 1);
+  return { limit, page, offset: (page - 1) * limit };
+}
+
+/** Validates `sort` keys against the schema. */
+export function checkSort(schema: ResolvedSchema, sort: readonly SortKey[] | undefined): SortKey[] {
+  const out: SortKey[] = [];
+  for (const k of sort ?? []) {
+    if (!k || typeof k.field !== 'string') throw new SearchError('invalid_request', 'sort keys need a field');
+    if (!schema.sortable.has(k.field)) throw new SearchError('not_sortable', `field ${k.field} is not sortable`);
+    if (k.dir !== undefined && k.dir !== 'asc' && k.dir !== 'desc')
+      throw new SearchError('invalid_request', `sort ${k.field}: dir must be asc or desc`);
+    out.push({ field: k.field, dir: k.dir ?? 'asc' });
+  }
+  return out;
+}
+
+/** Validates `facets` against the schema. */
+export function checkFacets(schema: ResolvedSchema, facets: readonly string[] | undefined): string[] {
+  const out = [...new Set(facets ?? [])];
+  for (const f of out) if (!schema.facets.has(f)) throw new SearchError('not_facetable', `field ${f} is not a facet`);
+  return out;
+}
+
+/** Monotonic-ish milliseconds. */
+export const now = (): number => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+
+/** Rounds a duration for responses. */
+export const ms = (t: number): number => Math.round(t * 100) / 100;

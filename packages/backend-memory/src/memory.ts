@@ -1,0 +1,300 @@
+/**
+ * Backend `memory`: the whole index in the isolate's memory; its snapshot is an immutable, versioned, gzipped object in
+ * R2 (`<name>/<version>/memory.json.gz`). Documents live in a Map; a write marks the index stale and the next search
+ * rebuilds it in one pass (batch your upserts). Fit: up to ~50k short documents — cap by snapshot size (keep it at
+ * ≤ ~5–10 MB gzipped) rather than by count.
+ *
+ * @module
+ */
+import {
+  annotate,
+  checkFacets,
+  checkSort,
+  compareValues,
+  decodeCursor,
+  DEFAULT_FACET_LIMIT,
+  docId,
+  encodeCursor,
+  gunzipText,
+  gzip,
+  makeMatcher,
+  matchesFilters,
+  ms,
+  normalizeFilters,
+  now,
+  paging,
+  parseQuery,
+  project,
+  queryKey,
+  resolveSchema,
+  SearchError,
+  storedPart,
+  textOf,
+  topValues,
+  type BlobStore,
+  type Doc,
+  type ResolvedSchema,
+  type SearchHit,
+  type SearchIndex,
+  type SearchRequest,
+  type SearchResponse,
+  type SearchSchema,
+  type SortKey,
+  type WriteResult,
+} from '@edge-search/core';
+import { Engine, type SerializedEngine } from './engine.js';
+
+/** The JSON stored in a snapshot object. */
+export interface MemorySnapshot<D extends Doc = Doc> {
+  v: 2;
+  backend: 'memory';
+  name: string;
+  version: string;
+  /** Schema fingerprint the index was built with; a mismatch means "rebuild". */
+  fingerprint: string;
+  nextSeq: number;
+  seqs: number[];
+  docs: D[];
+  index: SerializedEngine;
+}
+
+/** The R2 key of a snapshot. Names may contain `/` (kept as path separators); other characters are escaped. */
+export const snapshotKey = (name: string, version: string): string =>
+  `${name.split('/').map(encodeURIComponent).join('/')}/${encodeURIComponent(version)}/memory.json.gz`;
+
+type CursorState = { v: unknown[] | null; s: number; q: number };
+
+export class MemoryIndex<D extends Doc = Doc> implements SearchIndex<D> {
+  readonly backend = 'memory' as const;
+  readonly resolved: ResolvedSchema<D>;
+  private docs = new Map<string, D>();
+  private seqs = new Map<string, number>();
+  private nextSeq = 1;
+  private engine: Engine | null = null;
+  private order: D[] = [];
+  private orderSeq: number[] = [];
+
+  constructor(
+    readonly name: string,
+    readonly schema: SearchSchema<D>,
+    public version: string = '1',
+    docs?: Iterable<D>,
+    private readonly store?: BlobStore,
+  ) {
+    this.resolved = resolveSchema(schema);
+    if (docs) this.put(docs);
+  }
+
+  /** Thaws a snapshot (from {@link MemoryIndex.toSnapshot} or R2). Throws on a format or schema mismatch. */
+  static fromSnapshot<D extends Doc>(schema: SearchSchema<D>, s: MemorySnapshot<D>, store?: BlobStore): MemoryIndex<D> {
+    if (s?.v !== 2 || s.backend !== 'memory') throw new SearchError('schema_mismatch', 'not a v2 memory snapshot');
+    const m = new MemoryIndex<D>(s.name, schema, s.version, undefined, store);
+    if (s.fingerprint !== m.resolved.fingerprint)
+      throw new SearchError('schema_mismatch', 'snapshot was built with a different schema');
+    if (s.seqs.length !== s.docs.length) throw new SearchError('schema_mismatch', 'corrupt snapshot');
+    s.docs.forEach((d, i) => {
+      const id = docId(m.resolved, d);
+      m.docs.set(id, d);
+      m.seqs.set(id, s.seqs[i]!);
+    });
+    m.nextSeq = s.nextSeq;
+    m.order = s.docs;
+    m.orderSeq = s.seqs;
+    m.engine = Engine.restore(m.resolved, s.index, s.docs);
+    if (m.engine.size !== m.docs.size) throw new SearchError('schema_mismatch', 'snapshot index and documents disagree');
+    return m;
+  }
+
+  async upsert(docs: Iterable<D>): Promise<WriteResult> {
+    return { count: this.put(docs) };
+  }
+
+  async remove(ids: Iterable<string>): Promise<WriteResult> {
+    let count = 0;
+    for (const raw of ids) {
+      const id = String(raw);
+      if (this.docs.delete(id)) {
+        this.seqs.delete(id);
+        count++;
+      }
+    }
+    if (count) this.engine = null;
+    return { count };
+  }
+
+  async get(ids: readonly string[]): Promise<D[]> {
+    const out: D[] = [];
+    for (const id of ids) {
+      const d = this.docs.get(String(id));
+      if (d) out.push(d);
+    }
+    return out;
+  }
+
+  async count(): Promise<number> {
+    return this.docs.size;
+  }
+
+  async search(req: SearchRequest = {}): Promise<SearchResponse<D>> {
+    return this.searchSync(req);
+  }
+
+  /** The memory backend never waits: {@link MemoryIndex.search}, synchronously. */
+  searchSync(req: SearchRequest = {}): SearchResponse<D> {
+    const t0 = now();
+    const s = this.resolved;
+    const filters = normalizeFilters(s, req.filters);
+    const sort = checkSort(s, req.sort);
+    const facetFields = checkFacets(s, req.facets);
+    const { limit, page: askedPage } = paging(req);
+    const parsed = parseQuery(req.q, s.analyzer, { prefix: req.prefix });
+    const engine = this.built();
+    const key = queryKey(req);
+    const after = req.cursor ? decodeCursor<CursorState>(key, req.cursor) : null;
+
+    let allow: Uint8Array | null = null;
+    if (filters.length) {
+      allow = new Uint8Array(engine.size);
+      this.order.forEach((d, i) => {
+        if (matchesFilters(d, filters)) allow![i] = 1;
+      });
+    }
+    const m = parsed.onlyStopWords
+      ? { ranked: [] as Array<[number, number]>, terms: new Set<string>(), prefixes: [], corrections: new Map() }
+      : engine.match(parsed, allow, { fuzzy: req.fuzzy !== false, docText: (d, fi) => textOf(this.order[d]?.[s.textFields[fi]!]) });
+    let ranked = m.ranked;
+    const sortCols = sort.map((k) => engine.sortValues.get(k.field)!);
+    const keyOf = (d: number, score: number): CursorState => ({
+      v: sort.length ? sortCols.map((c) => c[d] ?? null) : null,
+      s: score,
+      q: this.orderSeq[d]!,
+    });
+    const cmp = (a: CursorState, b: CursorState) => compareKeys(sort, a, b);
+    if (sort.length) ranked = [...ranked].sort((a, b) => cmp(keyOf(a[0], a[1]), keyOf(b[0], b[1])));
+
+    const total = ranked.length;
+    const pages = Math.max(1, Math.ceil(total / limit));
+    let start: number;
+    if (after) {
+      start = ranked.findIndex(([d, sc]) => cmp(keyOf(d, sc), after) > 0);
+      if (start < 0) start = total;
+    } else start = (Math.min(askedPage, pages) - 1) * limit;
+    const slice = ranked.slice(start, start + limit);
+
+    const facets: Record<string, Record<string, number>> = {};
+    for (const f of facetFields) {
+      const col = engine.keywords.get(f)!;
+      const c = new Map<string, number>();
+      for (const [d] of ranked) for (const v of col[d] ?? []) c.set(v, (c.get(v) ?? 0) + 1);
+      facets[f] = topValues(c, req.facetLimit ?? DEFAULT_FACET_LIMIT);
+    }
+
+    const matcher = makeMatcher(m.terms, m.prefixes);
+    const hits: SearchHit<D>[] = slice.map(([d, score]) => {
+      const doc = this.order[d]!;
+      const hit: SearchHit<D> = { id: docId(s, doc), score };
+      const shown = project(storedPart(s, doc), req.fields);
+      if (shown) hit.doc = shown;
+      if (sort.length) hit.sort = sortCols.map((c) => c[d] ?? null);
+      Object.assign(hit, annotate(doc, s.textFields, s.analyzer, matcher, req));
+      return hit;
+    });
+    const lastHit = slice.at(-1);
+    const more = start + slice.length < total;
+    const res: SearchResponse<D> = {
+      hits,
+      facets,
+      total,
+      totalExact: true,
+      facetsExact: true,
+      page: Math.floor(start / limit) + 1,
+      pages,
+      limit,
+      cursor: more && lastHit ? encodeCursor(key, keyOf(lastHit[0], lastHit[1])) : null,
+      took: ms(now() - t0),
+      version: this.version,
+    };
+    if (m.corrections.size) res.suggestion = suggest(parsed.include.map((t) => t.raw), m.corrections, s);
+    return res;
+  }
+
+  toSnapshot(): MemorySnapshot<D> {
+    const engine = this.built();
+    return {
+      v: 2,
+      backend: 'memory',
+      name: this.name,
+      version: this.version,
+      fingerprint: this.resolved.fingerprint,
+      nextSeq: this.nextSeq,
+      seqs: this.orderSeq,
+      docs: this.order,
+      index: engine.toJSON(),
+    };
+  }
+
+  /** Writes the snapshot to the store as `<name>/<version>/memory.json.gz` (immutable: new version, new key). */
+  async snapshot(): Promise<string | null> {
+    if (!this.store) return null;
+    const key = snapshotKey(this.name, this.version);
+    await this.store.put(key, await gzip(JSON.stringify(this.toSnapshot())), {
+      httpMetadata: { contentType: 'application/json', contentEncoding: 'gzip' },
+      customMetadata: { docs: String(this.docs.size), fingerprint: this.resolved.fingerprint },
+    });
+    return key;
+  }
+
+  private put(docs: Iterable<D>): number {
+    let n = 0;
+    for (const d of docs) {
+      const id = docId(this.resolved, d);
+      this.docs.set(id, d);
+      if (!this.seqs.has(id)) this.seqs.set(id, this.nextSeq++);
+      n++;
+    }
+    if (n) this.engine = null;
+    return n;
+  }
+
+  private built(): Engine {
+    if (!this.engine) {
+      this.order = [...this.docs.values()];
+      this.orderSeq = this.order.map((d) => this.seqs.get(docId(this.resolved, d))!);
+      this.engine = Engine.build(this.resolved, this.order);
+    }
+    return this.engine;
+  }
+}
+
+/** Sort keys (nulls last in both directions), then score desc, then insertion order. */
+function compareKeys(sort: readonly SortKey[], a: CursorState, b: CursorState): number {
+  for (let i = 0; i < sort.length; i++) {
+    const x = a.v?.[i] ?? null;
+    const y = b.v?.[i] ?? null;
+    const c = compareValues(x, y);
+    if (c) return sort[i]!.dir === 'desc' && x !== null && y !== null ? -c : c;
+  }
+  if (a.s !== b.s) return b.s - a.s;
+  return a.q - b.q;
+}
+
+/** "Did you mean": the typed words with corrected terms swapped in. */
+export function suggest(raw: readonly string[], corrections: ReadonlyMap<string, string>, s: ResolvedSchema): string {
+  return raw
+    .map((w) => {
+      const terms = s.analyzer.terms(w.replace(/"/g, ''));
+      return terms.some((t) => corrections.has(t)) ? terms.map((t) => corrections.get(t) ?? t).join(' ') : w;
+    })
+    .join(' ');
+}
+
+/** Loads a snapshot written by {@link MemoryIndex.snapshot}; null when the key doesn't exist. */
+export async function loadSnapshot<D extends Doc>(
+  store: BlobStore,
+  name: string,
+  version: string,
+): Promise<MemorySnapshot<D> | null> {
+  const obj = await store.get(snapshotKey(name, version));
+  if (!obj) return null;
+  return JSON.parse(await gunzipText(await obj.arrayBuffer())) as MemorySnapshot<D>;
+}
