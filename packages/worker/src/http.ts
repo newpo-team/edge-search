@@ -1,0 +1,311 @@
+/**
+ * The HTTP API.
+ *
+ *   GET  /health
+ *   GET  /v1/indexes                                   list configured indexes            (search key)
+ *   GET  /v1/indexes/:name/search?q=…&limit=…          search (query-string form)         (search key, or public)
+ *   POST /v1/indexes/:name/search        {SearchRequest}                                   (search key, or public)
+ *   GET  /v1/indexes/:name/documents/:id               fetch one document                 (search key)
+ *   POST /v1/indexes/:name/documents     [docs] | NDJSON   upsert                         (admin key)
+ *   POST /v1/indexes/:name/documents/delete {ids: […]}     remove                         (admin key)
+ *   GET  /v1/indexes/:name/stats                                                          (admin key)
+ *   POST /v1/indexes/:name/ingest        {prefix} | {keys}  bulk load from R2 NDJSON      (admin key)
+ *   POST /v1/indexes/:name/export        {prefix?}          backup to R2 NDJSON.gz        (admin key)
+ *   POST /v1/indexes/:name/maintenance   {terms?, facets?}  refresh typo vocab / facets   (admin key)
+ *   POST /v1/indexes/:name/snapshot                         rebuild a memory snapshot     (admin key)
+ *
+ * Auth: `Authorization: Bearer <key>`. Keys come from the SEARCH_ADMIN_KEYS / SEARCH_KEYS secrets (comma-separated).
+ * Errors: `{"error": {"code", "message"}}` with a 4xx / 5xx status.
+ *
+ * @module
+ */
+import { SearchError, type BlobStore, type Doc, type SearchRequest, type SortKey } from '@edge-search/core';
+import type { SearchWorkerConfig, SearchWorkerEnv } from './config.js';
+import { enqueue, exportIndex, ingestObject, listObjects, type QueueLike } from './ingest.js';
+import { currentKey, forget, openConfigured } from './open.js';
+
+type Role = 'admin' | 'search' | null;
+
+const STATUS: Record<string, number> = {
+  invalid_request: 400,
+  not_filterable: 400,
+  not_sortable: 400,
+  not_facetable: 400,
+  invalid_cursor: 400,
+  invalid_schema: 500,
+  schema_mismatch: 409,
+  too_large: 413,
+  backend_error: 502,
+};
+
+export class HttpError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+const MAX_BODY = 50 * 1024 * 1024;
+
+export interface HttpContext {
+  waitUntil(p: Promise<unknown>): void;
+}
+
+export async function handleHttp(
+  req: Request,
+  env: SearchWorkerEnv,
+  ctx: HttpContext,
+  config: SearchWorkerConfig,
+): Promise<Response> {
+  const url = new URL(req.url);
+  const cors = corsHeaders(req, config);
+  if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
+  try {
+    const res = await route(req, url, env, ctx, config);
+    for (const [k, v] of Object.entries(cors)) res.headers.set(k, v);
+    return res;
+  } catch (e) {
+    const { status, code, message } = toError(e);
+    if (status >= 500) console.error('edge-search', req.method, url.pathname, e);
+    return json({ error: { code, message } }, status, cors);
+  }
+}
+
+function toError(e: unknown): { status: number; code: string; message: string } {
+  if (e instanceof HttpError) return { status: e.status, code: e.code, message: e.message };
+  if (e instanceof SearchError) return { status: STATUS[e.code] ?? 500, code: e.code, message: e.message };
+  return { status: 500, code: 'internal', message: 'internal error' };
+}
+
+async function route(
+  req: Request,
+  url: URL,
+  env: SearchWorkerEnv,
+  ctx: HttpContext,
+  config: SearchWorkerConfig,
+): Promise<Response> {
+  const path = url.pathname.replace(/\/+$/, '') || '/';
+  if (path === '/health' || path === '/') return json({ ok: true, service: 'edge-search' });
+  const role = await authenticate(req, env);
+  if (path === '/v1/indexes' && req.method === 'GET') {
+    need(role, 'search');
+    return json({
+      indexes: Object.entries(config.indexes).map(([name, c]) => ({ name, backend: c.backend, schema: c.schema })),
+    });
+  }
+  const m = /^\/v1\/indexes\/([A-Za-z][A-Za-z0-9_]*)(\/.*)?$/.exec(path);
+  if (!m) throw new HttpError(404, 'not_found', 'no such route');
+  const name = m[1]!;
+  const rest = m[2] ?? '';
+  const ixConfig = config.indexes[name];
+  if (!ixConfig) throw new HttpError(404, 'unknown_index', `no index named ${name}`);
+  const open = () => openConfigured(env, name, ixConfig);
+
+  if (rest === '/search') {
+    if (!ixConfig.public) need(role, 'search');
+    if (req.method === 'GET') {
+      const sreq = searchFromQuery(url.searchParams);
+      const ttl = ixConfig.cacheTtl ?? 0;
+      const cache = ttl > 0 && typeof caches !== 'undefined' ? (caches as unknown as { default: Cache }).default : null;
+      const cacheKey = new Request(url.toString(), { method: 'GET' });
+      if (cache) {
+        const hit = await cache.match(cacheKey);
+        if (hit) return new Response(hit.body, hit);
+      }
+      const res = json(await (await open()).index.search(sreq));
+      if (cache) {
+        res.headers.set('cache-control', `public, max-age=${ttl}`);
+        ctx.waitUntil(cache.put(cacheKey, res.clone()));
+      }
+      return res;
+    }
+    if (req.method === 'POST') return json(await (await open()).index.search(await body<SearchRequest>(req)));
+    throw new HttpError(405, 'method_not_allowed', 'use GET or POST');
+  }
+
+  const doc = /^\/documents\/(.+)$/.exec(rest);
+  if (doc && req.method === 'GET' && doc[1] !== 'delete') {
+    need(role, 'search');
+    const [d] = await (await open()).index.get([decodeURIComponent(doc[1]!)]);
+    if (!d) throw new HttpError(404, 'not_found', 'no such document');
+    return json(d);
+  }
+
+  need(role, 'admin');
+  if (rest === '/documents' && req.method === 'POST') {
+    const ix = await open();
+    if (ixConfig.backend === 'memory')
+      throw new HttpError(405, 'read_only', 'memory indexes are built from their R2 source; update it and POST /snapshot');
+    const docs = await documents(req);
+    return json(await ix.index.upsert(docs));
+  }
+  if (rest === '/documents/delete' && req.method === 'POST') {
+    const { ids } = await body<{ ids: string[] }>(req);
+    if (!Array.isArray(ids)) throw new HttpError(400, 'invalid_request', 'body needs ids: string[]');
+    return json(await (await open()).index.remove(ids.map(String)));
+  }
+  if (rest === '/stats' && req.method === 'GET') return json(await (await open()).stats());
+  if (rest === '/maintenance' && req.method === 'POST') {
+    const what = await body<{ terms?: boolean; facets?: boolean }>(req).catch(() => ({}));
+    const w = Object.keys(what).length ? what : { terms: true, facets: true };
+    return json({ result: await (await open()).maintain(w) });
+  }
+  if (rest === '/ingest' && req.method === 'POST') {
+    const o = await body<{ prefix?: string; keys?: string[] }>(req);
+    const bucket = bucketOf(env, config);
+    const keys = await listObjects(bucket, o);
+    if (!keys.length) throw new HttpError(400, 'invalid_request', 'no .ndjson / .ndjson.gz objects found');
+    const queue = config.queue ? (env[config.queue] as QueueLike | undefined) : undefined;
+    if (queue) return json({ queued: await enqueue(queue, name, keys), keys: keys.length }, 202);
+    const ix = await open();
+    let docs = 0;
+    let rowsWritten = 0;
+    for (const k of keys) {
+      const r = await ingestObject(bucket, k, ix);
+      docs += r.docs;
+      rowsWritten += r.rowsWritten;
+    }
+    return json({ ingested: docs, objects: keys.length, rowsWritten });
+  }
+  if (rest === '/export' && req.method === 'POST') {
+    const o = await body<{ prefix?: string }>(req).catch(() => ({}) as { prefix?: string });
+    return json(await exportIndex(bucketOf(env, config), await open(), o));
+  }
+  if (rest === '/snapshot' && req.method === 'POST') {
+    if (ixConfig.backend !== 'memory') throw new HttpError(400, 'invalid_request', 'only memory indexes have snapshots');
+    const bucket = env[ixConfig.bucket] as BlobStore;
+    const version = String(Date.now());
+    await bucket.put(currentKey(name), version);
+    forget(name);
+    return json({ version, docs: await (await open()).index.count() });
+  }
+  throw new HttpError(404, 'not_found', 'no such route');
+}
+
+function bucketOf(env: SearchWorkerEnv, config: SearchWorkerConfig): BlobStore {
+  const b = config.bucket ? (env[config.bucket] as BlobStore | undefined) : undefined;
+  if (!b) throw new HttpError(501, 'not_configured', 'no R2 bucket configured for ingestion / exports');
+  return b;
+}
+
+function need(role: Role, want: 'admin' | 'search') {
+  if (!role) throw new HttpError(401, 'unauthorized', 'missing or invalid API key');
+  if (want === 'admin' && role !== 'admin') throw new HttpError(403, 'forbidden', 'this key cannot write');
+}
+
+async function sha256(s: string): Promise<Uint8Array> {
+  return new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)));
+}
+
+/** Constant-time comparison of a presented key against configured keys (hashes equalize lengths). */
+async function matches(presented: string, list: string | undefined): Promise<boolean> {
+  if (!list) return false;
+  const p = await sha256(presented);
+  let ok = false;
+  for (const k of list.split(',').map((x) => x.trim()).filter(Boolean)) {
+    const h = await sha256(k);
+    let diff = 0;
+    for (let i = 0; i < h.length; i++) diff |= h[i]! ^ p[i]!;
+    ok = ok || diff === 0;
+  }
+  return ok;
+}
+
+async function authenticate(req: Request, env: SearchWorkerEnv): Promise<Role> {
+  const h = req.headers.get('authorization') ?? '';
+  const m = /^Bearer\s+(.+)$/i.exec(h);
+  if (!m) return null;
+  const key = m[1]!.trim();
+  if (await matches(key, env.SEARCH_ADMIN_KEYS)) return 'admin';
+  if (await matches(key, env.SEARCH_KEYS)) return 'search';
+  return null;
+}
+
+function corsHeaders(req: Request, config: SearchWorkerConfig): Record<string, string> {
+  const origin = req.headers.get('origin');
+  const allowed = config.corsOrigins ?? [];
+  if (!origin || !allowed.length) return {};
+  if (!allowed.includes('*') && !allowed.includes(origin)) return {};
+  return {
+    'access-control-allow-origin': allowed.includes('*') ? '*' : origin,
+    'access-control-allow-methods': 'GET, POST, OPTIONS',
+    'access-control-allow-headers': 'authorization, content-type',
+    'access-control-max-age': '86400',
+    vary: 'Origin',
+  };
+}
+
+function json(data: unknown, status = 200, headers: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { 'content-type': 'application/json; charset=utf-8', ...headers },
+  });
+}
+
+async function body<T>(req: Request): Promise<T> {
+  const len = Number(req.headers.get('content-length') ?? 0);
+  if (len > MAX_BODY) throw new HttpError(413, 'too_large', `request body over ${MAX_BODY} bytes`);
+  try {
+    return (await req.json()) as T;
+  } catch {
+    throw new HttpError(400, 'invalid_json', 'request body must be JSON');
+  }
+}
+
+/** A JSON array of documents, or NDJSON (`content-type: application/x-ndjson`). */
+async function documents(req: Request): Promise<Doc[]> {
+  const len = Number(req.headers.get('content-length') ?? 0);
+  if (len > MAX_BODY) throw new HttpError(413, 'too_large', `request body over ${MAX_BODY} bytes; stage it in R2 and use /ingest`);
+  const type = req.headers.get('content-type') ?? '';
+  const text = await req.text();
+  try {
+    if (type.includes('ndjson'))
+      return text
+        .split('\n')
+        .filter((l) => l.trim())
+        .map((l) => JSON.parse(l) as Doc);
+    const v = JSON.parse(text) as unknown;
+    if (!Array.isArray(v)) throw new Error('not an array');
+    return v as Doc[];
+  } catch {
+    throw new HttpError(400, 'invalid_json', 'body must be a JSON array of documents or NDJSON');
+  }
+}
+
+/** `?q=…&limit=20&page=2&sort=salary:desc,posted&facets=state,company&filters={"state":"CA"}&fuzzy=0` */
+export function searchFromQuery(p: URLSearchParams): SearchRequest {
+  const r: SearchRequest = {};
+  const num = (k: string) => (p.has(k) ? Number(p.get(k)) : undefined);
+  const bool = (k: string) => (p.has(k) ? !['0', 'false', 'no'].includes(p.get(k)!.toLowerCase()) : undefined);
+  const list = (k: string) => (p.get(k) ? p.get(k)!.split(',').map((s) => s.trim()).filter(Boolean) : undefined);
+  if (p.has('q')) r.q = p.get('q')!;
+  if (p.has('limit')) r.limit = num('limit');
+  if (p.has('page')) r.page = num('page');
+  if (p.has('cursor')) r.cursor = p.get('cursor')!;
+  if (p.has('facetLimit')) r.facetLimit = num('facetLimit');
+  const facets = list('facets');
+  if (facets) r.facets = facets;
+  const fields = p.has('fields') ? (list('fields') ?? []) : undefined;
+  if (fields) r.fields = fields;
+  const sort = list('sort');
+  if (sort) r.sort = sort.map((s): SortKey => {
+    const [field, dir] = s.split(':');
+    return { field: field!, dir: dir === 'desc' ? 'desc' : 'asc' };
+  });
+  if (p.has('filters')) {
+    try {
+      r.filters = JSON.parse(p.get('filters')!) as SearchRequest['filters'];
+    } catch {
+      throw new HttpError(400, 'invalid_request', 'filters must be JSON');
+    }
+  }
+  for (const k of ['fuzzy', 'prefix', 'highlight', 'matches'] as const) {
+    const v = bool(k);
+    if (v !== undefined) r[k] = v;
+  }
+  if (p.has('timeoutMs')) r.timeoutMs = num('timeoutMs');
+  return r;
+}

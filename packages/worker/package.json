@@ -30,11 +30,14 @@
     "dist",
     "src",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "wrangler.example.jsonc"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
-    "clean": "rm -rf dist"
+    "clean": "rm -rf dist",
+    "test:workers": "vitest run --config vitest.config.ts",
+    "dev": "wrangler dev --config wrangler.example.jsonc"
   },
   "publishConfig": {
     "access": "public",

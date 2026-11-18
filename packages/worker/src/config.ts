@@ -1,0 +1,101 @@
+/**
+ * Configuration of a search Worker: which indexes exist, their schema and where their data lives.
+ *
+ * @module
+ */
+import type { SearchSchema } from '@edge-search/core';
+
+export interface SqliteTuning {
+  /** Matches examined for counts / facets (default 1,000). */
+  window?: number;
+  /** FTS5 prefix indexes (default [2, 3]). */
+  prefixIndex?: number[] | false;
+  /** B-tree indexes on sortable fields (default true). */
+  indexSortable?: boolean | string[];
+  /** What to do when the schema changed in a way that needs a reindex (default 'throw'). */
+  onSchemaChange?: 'throw' | 'reindex';
+}
+
+interface BaseIndexConfig {
+  schema: SearchSchema;
+  /** Allow searches without an API key (default false). Writes always need an admin key. */
+  public?: boolean;
+  /** Cache GET search responses at the edge for this many seconds (default 0 = off). */
+  cacheTtl?: number;
+  /** Per-shard search timeout in ms (sharded layouts; default 5,000). */
+  timeoutMs?: number;
+}
+
+/** One D1 database (`d1: ['DB']`) or several D1 shards (`d1: ['SHARD_0', 'SHARD_1', …]`). */
+export interface D1IndexConfig extends BaseIndexConfig {
+  backend: 'd1';
+  /** D1 binding names, in shard order. Never reorder or remove: routing is hash(id) mod N. */
+  d1: string[];
+  /** Table prefix inside each database (default: the index name). */
+  table?: string;
+  /** Read through D1 sessions (`withSession('first-unconstrained')`) so reads can use read replicas. */
+  readReplicas?: boolean;
+  sqlite?: SqliteTuning;
+}
+
+/** N SQLite-backed Durable Objects of the `SearchShard` class. */
+export interface DurableObjectIndexConfig extends BaseIndexConfig {
+  backend: 'durable-object';
+  /** Durable Object namespace binding (class `SearchShard`). */
+  binding: string;
+  /** Number of shards (each ≤ 10 GB). Never change it without resharding (docs/sharding.md). */
+  shards: number;
+  sqlite?: SqliteTuning;
+}
+
+/** An in-memory index loaded from a versioned snapshot in R2, built from NDJSON source objects. */
+export interface MemoryIndexConfig extends BaseIndexConfig {
+  backend: 'memory';
+  /** R2 binding holding snapshots (`<index>/<version>/memory.json.gz`) and the `<index>/CURRENT` pointer. */
+  bucket: string;
+  /** R2 key prefix of the NDJSON (optionally .gz) source objects the snapshot is built from. */
+  source: string;
+}
+
+export type IndexConfig = D1IndexConfig | DurableObjectIndexConfig | MemoryIndexConfig;
+
+export interface SearchWorkerConfig {
+  indexes: Record<string, IndexConfig>;
+  /** Origins allowed by CORS on search endpoints (default none; `['*']` for any). */
+  corsOrigins?: string[];
+  /** R2 binding for ingestion staging and exports. */
+  bucket?: string;
+  /** Queue producer binding for ingestion (without it, ingestion runs inline in the request). */
+  queue?: string;
+  /** Run `refreshTerms()` / `refreshStats()` for every sqlite index on the cron trigger (default true). */
+  maintenanceOnCron?: boolean;
+}
+
+/** Environment the worker reads (beyond the bindings named in the config). */
+export interface SearchWorkerEnv {
+  /** Comma-separated admin API keys (read + write). */
+  SEARCH_ADMIN_KEYS?: string;
+  /** Comma-separated search-only API keys. */
+  SEARCH_KEYS?: string;
+  /** JSON {@link SearchWorkerConfig} (used by the ready-made worker entry). */
+  SEARCH_CONFIG?: string;
+  [binding: string]: unknown;
+}
+
+const NAME = /^[A-Za-z][A-Za-z0-9_]{0,40}$/;
+
+/** Validates a config; throws with a precise message. */
+export function checkConfig(c: SearchWorkerConfig): SearchWorkerConfig {
+  if (!c || typeof c !== 'object' || !c.indexes) throw new Error('config needs "indexes"');
+  for (const [name, ix] of Object.entries(c.indexes)) {
+    if (!NAME.test(name)) throw new Error(`index name ${JSON.stringify(name)} must match ${String(NAME)}`);
+    if (!ix.schema) throw new Error(`index ${name}: missing schema`);
+    if (ix.backend === 'd1' && (!Array.isArray(ix.d1) || !ix.d1.length)) throw new Error(`index ${name}: d1 needs binding names`);
+    if (ix.backend === 'durable-object' && (!ix.binding || !(ix.shards >= 1)))
+      throw new Error(`index ${name}: durable-object needs binding and shards ≥ 1`);
+    if (ix.backend === 'memory' && (!ix.bucket || typeof ix.source !== 'string'))
+      throw new Error(`index ${name}: memory needs bucket and source`);
+    if (!['d1', 'durable-object', 'memory'].includes(ix.backend)) throw new Error(`index ${name}: unknown backend`);
+  }
+  return c;
+}
