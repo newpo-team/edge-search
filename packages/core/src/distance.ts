@@ -52,11 +52,7 @@ export function bestCorrection(
     if (c.term === term || c.term[0] !== term[0]) continue;
     const d = boundedDistance(term, c.term, budget);
     if (d > budget) continue;
-    if (
-      !best ||
-      d < best.edits ||
-      (d === best.edits && (c.df > best.df || (c.df === best.df && c.term < best.term)))
-    )
+    if (!best || d < best.edits || (d === best.edits && (c.df > best.df || (c.df === best.df && c.term < best.term))))
       best = { term: c.term, edits: d, df: c.df };
   }
   return best;

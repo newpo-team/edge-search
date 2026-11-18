@@ -1,6 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { describe, expect, it } from 'vitest';
-import { products, runContract, schema, type Product } from '@edge-search/core/testing';
+import { runContract, schema, type Product } from '@edge-search/core/testing';
 import { SqliteIndex } from '../src/index.js';
 import { nodeDriver } from '../src/node.js';
 

@@ -55,7 +55,10 @@ export function mergeSorted<T>(lists: readonly T[][], cmp: (a: T, b: T) => numbe
 }
 
 /** Reciprocal rank fusion: score(d) = Σ 1 / (k + rank_i(d)), rank 1-based. Returns ids best first. */
-export function reciprocalRankFusion(lists: readonly (readonly string[])[], k = 60): Array<{ id: string; score: number }> {
+export function reciprocalRankFusion(
+  lists: readonly (readonly string[])[],
+  k = 60,
+): Array<{ id: string; score: number }> {
   const s = new Map<string, number>();
   for (const list of lists) list.forEach((id, i) => s.set(id, (s.get(id) ?? 0) + 1 / (k + i + 1)));
   return [...s].map(([id, score]) => ({ id, score })).sort((a, b) => b.score - a.score || (a.id < b.id ? -1 : 1));

@@ -12,5 +12,7 @@ for (const b of suite) {
   const t = performance.now();
   const r = await ix.search(b.req);
   const ms = performance.now() - t;
-  console.log(`${ms.toFixed(1).padStart(8)} ms  ${b.kind.padEnd(8)} trips=${r.meta?.roundTrips} total=${r.total}${r.totalExact ? '' : '~'}  ${JSON.stringify(b.req).slice(0, 110)}`);
+  console.log(
+    `${ms.toFixed(1).padStart(8)} ms  ${b.kind.padEnd(8)} trips=${r.meta?.roundTrips} total=${r.total}${r.totalExact ? '' : '~'}  ${JSON.stringify(b.req).slice(0, 110)}`,
+  );
 }

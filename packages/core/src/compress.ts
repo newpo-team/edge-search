@@ -23,7 +23,9 @@ export async function gunzipText(data: ArrayBuffer | Uint8Array): Promise<string
  * Blank lines are skipped. Throws on a malformed line (with its line number).
  */
 export async function* readNdjson<T = unknown>(stream: ReadableStream<Uint8Array>): AsyncGenerator<T> {
-  const reader = stream.pipeThrough(new TextDecoderStream() as unknown as TransformStream<Uint8Array, string>).getReader();
+  const reader = stream
+    .pipeThrough(new TextDecoderStream() as unknown as TransformStream<Uint8Array, string>)
+    .getReader();
   let buf = '';
   let line = 0;
   for (;;) {
@@ -46,6 +48,6 @@ function parseLine<T>(raw: string, line: number): T {
   try {
     return JSON.parse(raw) as T;
   } catch (e) {
-    throw new Error(`NDJSON line ${line}: ${(e as Error).message}`);
+    throw new Error(`NDJSON line ${line}: ${(e as Error).message}`, { cause: e });
   }
 }

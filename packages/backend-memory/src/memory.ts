@@ -103,7 +103,8 @@ export class MemoryIndex<D extends Doc = Doc> implements SearchIndex<D> {
     m.order = s.docs;
     m.orderSeq = s.seqs;
     m.engine = Engine.restore(m.resolved, s.index, s.docs);
-    if (m.engine.size !== m.docs.size) throw new SearchError('schema_mismatch', 'snapshot index and documents disagree');
+    if (m.engine.size !== m.docs.size)
+      throw new SearchError('schema_mismatch', 'snapshot index and documents disagree');
     return m;
   }
 
@@ -163,7 +164,10 @@ export class MemoryIndex<D extends Doc = Doc> implements SearchIndex<D> {
     }
     const m = parsed.onlyStopWords
       ? { ranked: [] as Array<[number, number]>, terms: new Set<string>(), prefixes: [], corrections: new Map() }
-      : engine.match(parsed, allow, { fuzzy: req.fuzzy !== false, docText: (d, fi) => textOf(this.order[d]?.[s.textFields[fi]!]) });
+      : engine.match(parsed, allow, {
+          fuzzy: req.fuzzy !== false,
+          docText: (d, fi) => textOf(this.order[d]?.[s.textFields[fi]!]),
+        });
     let ranked = m.ranked;
     const sortCols = sort.map((k) => engine.sortValues.get(k.field)!);
     const keyOf = (d: number, score: number): CursorState => ({
@@ -218,7 +222,12 @@ export class MemoryIndex<D extends Doc = Doc> implements SearchIndex<D> {
       version: this.version,
     };
     if ('fallback' in m && m.fallback) res.meta = { fallback: true };
-    if (m.corrections.size) res.suggestion = suggest(parsed.include.map((t) => t.raw), m.corrections, s);
+    if (m.corrections.size)
+      res.suggestion = suggest(
+        parsed.include.map((t) => t.raw),
+        m.corrections,
+        s,
+      );
     return res;
   }
 

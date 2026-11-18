@@ -127,15 +127,29 @@ export function runContract(name: string, make: Factory, caps: Capabilities = {}
       } else expect(Object.keys(r.facets.tags!)[0]).toBe('AI Avatars');
       expect(await ids(b, { q: 'video', filters: { tags: ['AI Avatars', 'Text to Video'] } })).toEqual(['synthesia']);
       expect(await ids(b, { filters: { category: 'editor' } })).toEqual(['descript']);
-      expect((await ids(b, { filters: { tags: { any: ['Editing', 'Transcription'] } } })).sort()).toEqual(['descript', 'runway']);
+      expect((await ids(b, { filters: { tags: { any: ['Editing', 'Transcription'] } } })).sort()).toEqual([
+        'descript',
+        'runway',
+      ]);
       expect(await ids(b, { filters: { category: { not: ['generator'] } } })).toEqual(['descript']);
-      expect((await ids(b, { filters: { price: { gte: 12, lt: 25 } } })).sort()).toEqual(['descript', 'heygen', 'runway']);
+      expect((await ids(b, { filters: { price: { gte: 12, lt: 25 } } })).sort()).toEqual([
+        'descript',
+        'heygen',
+        'runway',
+      ]);
       expect(await ids(b, { filters: { tags: { any: [] } } })).toHaveLength(products.length);
     });
 
     it('sorts (nulls last), pages and clamps', async () => {
       const b = await make(schema, products);
-      expect(await ids(b, { sort: [{ field: 'rank' }] })).toEqual(['heygen', 'runway', 'synthesia', 'avatar-studio', 'descript', 'kling']);
+      expect(await ids(b, { sort: [{ field: 'rank' }] })).toEqual([
+        'heygen',
+        'runway',
+        'synthesia',
+        'avatar-studio',
+        'descript',
+        'kling',
+      ]);
       expect(await ids(b, { sort: [{ field: 'name', dir: 'desc' }], limit: 2, page: 2 })).toEqual(['kling', 'heygen']);
       expect((await ids(b, { sort: [{ field: 'price', dir: 'desc' }] })).at(-1)).toBe('avatar-studio');
       expect((await ids(b, { sort: [{ field: 'price' }] })).at(-1)).toBe('avatar-studio');

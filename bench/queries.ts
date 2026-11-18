@@ -14,8 +14,28 @@ const keywords = [
   'postdoctoral researcher genomics', 'quantitative analyst', 'physical therapist', 'devops engineer terraform',
   'research scientist nlp',
 ]; // prettier-ignore
-const prefixes = ['softw', 'regis', 'data sci', 'mech', 'pyth', 'product man', 'nurse pr', 'kube', 'machine lea', 'analy'];
-const typos = ['sofware enginer', 'registred nurse', 'kubernets', 'pharmacsit', 'mechanicla engineer', 'data scietist', 'finacial analyst', 'phisical therapist'];
+const prefixes = [
+  'softw',
+  'regis',
+  'data sci',
+  'mech',
+  'pyth',
+  'product man',
+  'nurse pr',
+  'kube',
+  'machine lea',
+  'analy',
+];
+const typos = [
+  'sofware enginer',
+  'registred nurse',
+  'kubernets',
+  'pharmacsit',
+  'mechanicla engineer',
+  'data scietist',
+  'finacial analyst',
+  'phisical therapist',
+];
 
 export const suite: BenchQuery[] = [
   // Submitted searches use prefix: false (a UI sends prefix only while the user is typing — the `prefix` class).
@@ -43,9 +63,17 @@ export const suite: BenchQuery[] = [
   ...typos.map((q) => ({ kind: 'typo' as const, req: { q, limit: 20, prefix: false } })),
   ...keywords.slice(0, 8).map((q, i) => ({
     kind: 'sorted' as const,
-    req: { q, limit: 20, prefix: false, sort: [i % 2 ? { field: 'salary_max', dir: 'desc' as const } : { field: 'posted_day', dir: 'desc' as const }] },
+    req: {
+      q,
+      limit: 20,
+      prefix: false,
+      sort: [i % 2 ? { field: 'salary_max', dir: 'desc' as const } : { field: 'posted_day', dir: 'desc' as const }],
+    },
   })),
   { kind: 'browse', req: { limit: 20, facets: ['state', 'category', 'employment_type', 'seniority'] } },
   { kind: 'browse', req: { limit: 20, filters: { category: 'Healthcare' }, facets: ['state'] } },
-  { kind: 'browse', req: { limit: 20, filters: { state: 'TX', remote: false }, sort: [{ field: 'posted_day', dir: 'desc' }] } },
+  {
+    kind: 'browse',
+    req: { limit: 20, filters: { state: 'TX', remote: false }, sort: [{ field: 'posted_day', dir: 'desc' }] },
+  },
 ];

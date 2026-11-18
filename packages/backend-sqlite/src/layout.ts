@@ -41,7 +41,11 @@ export function layout(name: string, s: ResolvedSchema, indexSortable: boolean |
   if (!NAME_RE.test(name)) throw new Error(`index name must match ${String(NAME_RE)} (it prefixes table names)`);
   const sortCols = new Map([...s.sortable].map((f) => [f, `s_${hash53(f).toString(36)}`] as const));
   const indexed = new Set(
-    indexSortable === true ? [...s.sortable] : indexSortable === false ? [] : indexSortable.filter((f) => s.sortable.has(f)),
+    indexSortable === true
+      ? [...s.sortable]
+      : indexSortable === false
+        ? []
+        : indexSortable.filter((f) => s.sortable.has(f)),
   );
   return {
     meta: `${name}_meta`,

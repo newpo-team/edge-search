@@ -17,14 +17,21 @@ const base = arg('base', 'http://127.0.0.1:8787')!;
 const layout = arg('layout', '1')!;
 const extra = arg('rankWindow') ? `&rankWindow=${arg('rankWindow')}` : '';
 const key = arg('key', process.env.BENCH_KEY);
-const headers: Record<string, string> = { 'content-type': 'application/json', ...(key ? { authorization: `Bearer ${key}` } : {}) };
+const headers: Record<string, string> = {
+  'content-type': 'application/json',
+  ...(key ? { authorization: `Bearer ${key}` } : {}),
+};
 
 async function call(path: string, body?: unknown): Promise<{ data: Record<string, unknown>; ms: number }> {
   const t = performance.now();
   for (let attempt = 0; ; attempt++) {
     let problem: string;
     try {
-      const r = await fetch(`${base}${path}`, { method: body === undefined ? 'GET' : 'POST', headers, body: body === undefined ? undefined : JSON.stringify(body) });
+      const r = await fetch(`${base}${path}`, {
+        method: body === undefined ? 'GET' : 'POST',
+        headers,
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
       const text = await r.text();
       if (r.ok) return { data: JSON.parse(text) as Record<string, unknown>, ms: performance.now() - t };
       problem = `${r.status} ${text.slice(0, 500)}`;
@@ -58,9 +65,17 @@ if (has('load')) {
     rowsRead += Number(data.rowsRead ?? 0);
     const done = start + n - from;
     const el = (performance.now() - t0) / 1000;
-    process.stderr.write(`loaded ${done}/${total} in ${round(el)} s (${Math.round(done / el)} docs/s) rowsWritten ${rowsWritten}\n`);
+    process.stderr.write(
+      `loaded ${done}/${total} in ${round(el)} s (${Math.round(done / el)} docs/s) rowsWritten ${rowsWritten}\n`,
+    );
   }
-  out.load = { docs: total, seconds: round((performance.now() - t0) / 1000), rowsWritten, rowsRead, rowsWrittenPerDoc: round(rowsWritten / total, 3) };
+  out.load = {
+    docs: total,
+    seconds: round((performance.now() - t0) / 1000),
+    rowsWritten,
+    rowsRead,
+    rowsWrittenPerDoc: round(rowsWritten / total, 3),
+  };
 }
 
 if (has('maintain')) {
@@ -75,11 +90,33 @@ if (has('stats') || has('queries')) {
 
 if (has('queries')) {
   const reps = Number(arg('reps', '5'));
-  const rows: Array<{ kind: string; q: string; client: number[]; server: number[]; took: number[]; rowsRead: number; total: number; exact: boolean; hits: number; suggestion?: string }> = [];
+  const rows: Array<{
+    kind: string;
+    q: string;
+    client: number[];
+    server: number[];
+    took: number[];
+    rowsRead: number;
+    total: number;
+    exact: boolean;
+    hits: number;
+    suggestion?: string;
+  }> = [];
   // Warm-up: one pass.
   for (const b of suite) await call(`/search?layout=${layout}${extra}`, b.req);
   for (const b of suite as BenchQuery[]) {
-    const r = { kind: b.kind, q: JSON.stringify(b.req), client: [] as number[], server: [] as number[], took: [] as number[], rowsRead: 0, total: 0, exact: true, hits: 0, suggestion: undefined as string | undefined };
+    const r = {
+      kind: b.kind,
+      q: JSON.stringify(b.req),
+      client: [] as number[],
+      server: [] as number[],
+      took: [] as number[],
+      rowsRead: 0,
+      total: 0,
+      exact: true,
+      hits: 0,
+      suggestion: undefined as string | undefined,
+    };
     for (let i = 0; i < reps; i++) {
       const { data, ms } = await call(`/search?layout=${layout}${extra}`, b.req);
       r.client.push(ms);
@@ -103,10 +140,23 @@ if (has('queries')) {
       samples: client.length,
       client: { p50: round(pct(client, 50)), p95: round(pct(client, 95)), p99: round(pct(client, 99)) },
       server: { p50: round(pct(server, 50)), p95: round(pct(server, 95)), p99: round(pct(server, 99)) },
-      rowsRead: { avg: Math.round(rs.reduce((a, r) => a + r.rowsRead, 0) / rs.length), max: Math.max(...rs.map((r) => r.rowsRead)) },
+      rowsRead: {
+        avg: Math.round(rs.reduce((a, r) => a + r.rowsRead, 0) / rs.length),
+        max: Math.max(...rs.map((r) => r.rowsRead)),
+      },
     };
   }
-  out.queries = { reps, byKind, detail: rows.map((r) => ({ ...r, client: undefined, server: undefined, took: undefined, p50: round(pct(r.server, 50)) })) };
+  out.queries = {
+    reps,
+    byKind,
+    detail: rows.map((r) => ({
+      ...r,
+      client: undefined,
+      server: undefined,
+      took: undefined,
+      p50: round(pct(r.server, 50)),
+    })),
+  };
 }
 
 const file = arg('out');
@@ -114,4 +164,10 @@ if (file) {
   await mkdir(dirname(file), { recursive: true });
   await writeFile(file, JSON.stringify(out, null, 2));
 }
-console.log(JSON.stringify(has('queries') ? { ...out, queries: { byKind: (out.queries as { byKind: unknown }).byKind } } : out, null, 2));
+console.log(
+  JSON.stringify(
+    has('queries') ? { ...out, queries: { byKind: (out.queries as { byKind: unknown }).byKind } } : out,
+    null,
+    2,
+  ),
+);

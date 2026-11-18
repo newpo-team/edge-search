@@ -119,9 +119,17 @@ export class Engine {
 
   private static columns(schema: ResolvedSchema, docs: readonly Record<string, unknown>[]) {
     const keywords = new Map<string, string[][]>();
-    for (const f of new Set([...schema.filterable, ...schema.facets])) keywords.set(f, docs.map((d) => valuesOf(d[f])));
+    for (const f of new Set([...schema.filterable, ...schema.facets]))
+      keywords.set(
+        f,
+        docs.map((d) => valuesOf(d[f])),
+      );
     const sortValues = new Map<string, Array<number | string | null>>();
-    for (const f of schema.sortable) sortValues.set(f, docs.map((d) => sortValue(d[f])));
+    for (const f of schema.sortable)
+      sortValues.set(
+        f,
+        docs.map((d) => sortValue(d[f])),
+      );
     return { keywords, sortValues };
   }
 

@@ -90,7 +90,8 @@ export function checkConfig(c: SearchWorkerConfig): SearchWorkerConfig {
   for (const [name, ix] of Object.entries(c.indexes)) {
     if (!NAME.test(name)) throw new Error(`index name ${JSON.stringify(name)} must match ${String(NAME)}`);
     if (!ix.schema) throw new Error(`index ${name}: missing schema`);
-    if (ix.backend === 'd1' && (!Array.isArray(ix.d1) || !ix.d1.length)) throw new Error(`index ${name}: d1 needs binding names`);
+    if (ix.backend === 'd1' && (!Array.isArray(ix.d1) || !ix.d1.length))
+      throw new Error(`index ${name}: d1 needs binding names`);
     if (ix.backend === 'durable-object' && (!ix.binding || !(ix.shards >= 1)))
       throw new Error(`index ${name}: durable-object needs binding and shards ≥ 1`);
     if (ix.backend === 'memory' && (!ix.bucket || typeof ix.source !== 'string'))

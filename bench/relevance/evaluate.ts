@@ -17,13 +17,18 @@ export interface Report {
   perQuery: Array<{ q: string; note: string; ndcg10: number; top: string[] }>;
 }
 
-const sqlite = () => new SqliteIndex<Doc>({ driver: nodeDriver(new DatabaseSync(':memory:')), name: 'jobs', schema: jobSchema });
+const sqlite = () =>
+  new SqliteIndex<Doc>({ driver: nodeDriver(new DatabaseSync(':memory:')), name: 'jobs', schema: jobSchema });
 
 export async function backends(): Promise<Array<[string, SearchIndex<Doc>]>> {
   const mem = new MemoryIndex<Doc>('jobs', jobSchema, '1', corpus as Doc[]);
   const one = sqlite();
   await one.upsert(corpus as Doc[]);
-  const sharded = new ShardedIndex<Doc>({ name: 'jobs', schema: jobSchema, shards: [sqlite(), sqlite(), sqlite(), sqlite()] });
+  const sharded = new ShardedIndex<Doc>({
+    name: 'jobs',
+    schema: jobSchema,
+    shards: [sqlite(), sqlite(), sqlite(), sqlite()],
+  });
   await sharded.upsert(corpus as Doc[]);
   return [
     ['memory', mem],

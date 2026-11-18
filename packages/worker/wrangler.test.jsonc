@@ -7,11 +7,11 @@
   "d1_databases": [
     { "binding": "DB", "database_name": "test-db", "database_id": "00000000-0000-0000-0000-000000000000" },
     { "binding": "SHARD_0", "database_name": "test-shard-0", "database_id": "00000000-0000-0000-0000-000000000001" },
-    { "binding": "SHARD_1", "database_name": "test-shard-1", "database_id": "00000000-0000-0000-0000-000000000002" }
+    { "binding": "SHARD_1", "database_name": "test-shard-1", "database_id": "00000000-0000-0000-0000-000000000002" },
   ],
   "durable_objects": { "bindings": [{ "name": "SHARDS", "class_name": "SearchShard" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["SearchShard"] }],
   "services": [{ "binding": "SEARCH", "service": "edge-search-test", "entrypoint": "SearchService" }],
   "r2_buckets": [{ "binding": "DATA", "bucket_name": "test-data" }],
-  "vars": { "SEARCH_ADMIN_KEYS": "admin-key-1,admin-key-2", "SEARCH_KEYS": "search-key" }
+  "vars": { "SEARCH_ADMIN_KEYS": "admin-key-1,admin-key-2", "SEARCH_KEYS": "search-key" },
 }

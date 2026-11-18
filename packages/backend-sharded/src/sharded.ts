@@ -64,9 +64,20 @@ export interface ShardedIndexOptions<D extends Doc = Doc> {
 }
 
 /** Per-shard resume cursors (null = nothing consumed yet, 0 = exhausted) + the last merged hit's key. */
-type ShardCursor = { c: Array<string | null | 0>; t?: number[]; l?: { s: number; v?: Array<number | string | null>; h: number } };
+type ShardCursor = {
+  c: Array<string | null | 0>;
+  t?: number[];
+  l?: { s: number; v?: Array<number | string | null>; h: number };
+};
 
-const CALLER_ERRORS = new Set(['invalid_request', 'not_filterable', 'not_sortable', 'not_facetable', 'invalid_cursor', 'too_large']);
+const CALLER_ERRORS = new Set([
+  'invalid_request',
+  'not_filterable',
+  'not_sortable',
+  'not_facetable',
+  'invalid_cursor',
+  'too_large',
+]);
 
 export class ShardedIndex<D extends Doc = Doc> implements SearchIndex<D> {
   readonly backend = 'sharded' as const;
@@ -104,7 +115,8 @@ export class ShardedIndex<D extends Doc = Doc> implements SearchIndex<D> {
     const groups = this.shards.map(() => [] as D[]);
     for (const d of docs) {
       const v = d[this.resolved.id];
-      if (v === undefined || v === null || v === '') throw new SearchError('invalid_request', `document without ${this.resolved.id}`);
+      if (v === undefined || v === null || v === '')
+        throw new SearchError('invalid_request', `document without ${this.resolved.id}`);
       groups[this.shardOf(String(v))]!.push(d);
     }
     return this.writeAll(groups, (s, g) => s.upsert(g));
@@ -160,7 +172,10 @@ export class ShardedIndex<D extends Doc = Doc> implements SearchIndex<D> {
     if (after && (!Array.isArray(after.c) || after.c.length !== this.shards.length))
       throw new SearchError('invalid_cursor', 'cursor belongs to a different shard layout');
     if (!after && offset + limit > MAX_LIMIT)
-      throw new SearchError('invalid_request', `page × limit may not exceed ${MAX_LIMIT} on a sharded index; page with cursors`);
+      throw new SearchError(
+        'invalid_request',
+        `page × limit may not exceed ${MAX_LIMIT} on a sharded index; page with cursors`,
+      );
     const facetLimit = req.facetLimit ?? DEFAULT_FACET_LIMIT;
     const shardFacetLimit = Math.ceil(facetLimit * 1.5) + 10;
     const timeout = req.timeoutMs ?? this.o.timeoutMs;
@@ -179,7 +194,9 @@ export class ShardedIndex<D extends Doc = Doc> implements SearchIndex<D> {
           ...req,
           facetLimit: shardFacetLimit,
           hitCursors: true,
-          ...(after ? { cursor: sc ?? undefined, page: 1, limit } : { cursor: undefined, page: 1, limit: offset + limit }),
+          ...(after
+            ? { cursor: sc ?? undefined, page: 1, limit }
+            : { cursor: undefined, page: 1, limit: offset + limit }),
         };
         if (after && sc === null) delete sub.cursor;
         try {
@@ -189,7 +206,8 @@ export class ShardedIndex<D extends Doc = Doc> implements SearchIndex<D> {
         } catch (e) {
           if (e instanceof SearchError && CALLER_ERRORS.has(e.code)) throw e;
           statuses[i] = { shard: i, ok: false, took: ms(now() - st), error: String((e as Error)?.message ?? e) };
-          if (!this.o.allowPartial) throw new SearchError('backend_error', `shard ${i} failed: ${statuses[i]!.error}`, { cause: e });
+          if (!this.o.allowPartial)
+            throw new SearchError('backend_error', `shard ${i} failed: ${statuses[i]!.error}`, { cause: e });
           return null;
         }
       }),
@@ -222,14 +240,19 @@ export class ShardedIndex<D extends Doc = Doc> implements SearchIndex<D> {
     if (this.o.merge === 'rrf' && !sort.length) {
       const fused = reciprocalRankFusion(lists.map((l) => l.map((h) => `${h.shard}:${h.pos}`)));
       const byKey = new Map(lists.flat().map((h) => [`${h.shard}:${h.pos}`, h]));
-      merged = fused.slice(skip, skip + limit).map((f) => ({ ...byKey.get(f.id)!, score: Math.round(f.score * 1e6) / 1e6 }));
+      merged = fused
+        .slice(skip, skip + limit)
+        .map((f) => ({ ...byKey.get(f.id)!, score: Math.round(f.score * 1e6) / 1e6 }));
     } else merged = kWayMerge(lists, cmpHits, skip, limit);
 
     // Next cursor: per shard, the cursor of its last consumed hit; untouched shards keep theirs; 0 = exhausted.
     let cursor: string | null = null;
     const consumed = new Map<number, Tagged>();
     for (const h of merged) consumed.set(h.shard, h);
-    const next: ShardCursor = { c: this.shards.map(() => null), t: this.shards.map((_, i) => results[i]?.total ?? after?.t?.[i] ?? 0) };
+    const next: ShardCursor = {
+      c: this.shards.map(() => null),
+      t: this.shards.map((_, i) => results[i]?.total ?? after?.t?.[i] ?? 0),
+    };
     let anyMore = false;
     this.shards.forEach((_, i) => {
       const r = results[i];
@@ -262,7 +285,9 @@ export class ShardedIndex<D extends Doc = Doc> implements SearchIndex<D> {
     const truncated = ok.some(([, r]) => Object.values(r.facets).some((v) => Object.keys(v).length >= shardFacetLimit));
     const versions = ok.map(([, r]) => r.version);
     const res: SearchResponse<D> = {
-      hits: merged.map(({ shard: _s, pos: _p, cursor: c, ...h }) => (req.hitCursors ? { ...h, cursor: c } : h)) as SearchHit<D>[],
+      hits: merged.map(({ shard: _s, pos: _p, cursor: c, ...h }) =>
+        req.hitCursors ? { ...h, cursor: c } : h,
+      ) as SearchHit<D>[],
       facets,
       total,
       totalExact: !partial && ok.every(([, r]) => r.totalExact),
@@ -278,7 +303,8 @@ export class ShardedIndex<D extends Doc = Doc> implements SearchIndex<D> {
         rowsRead: ok.reduce((a, [, r]) => a + Number(r.meta?.rowsRead ?? 0), 0),
       },
     };
-    if (!after && !res.hits.length && page > 1 && total > 0 && page > res.pages) return this.search({ ...req, page: res.pages });
+    if (!after && !res.hits.length && page > 1 && total > 0 && page > res.pages)
+      return this.search({ ...req, page: res.pages });
     const sug = ok.map(([, r]) => r.suggestion).find(Boolean);
     if (sug) res.suggestion = sug;
     if (partial) res.partial = true;
@@ -301,7 +327,11 @@ function compareHits(sort: readonly SortKey[]) {
 }
 
 /** Orders hit `h` relative to a previous page's last hit: > 0 when h comes after it. */
-function afterKey(sort: readonly SortKey[], h: SearchHit & { shard: number }, last: NonNullable<ShardCursor['l']>): number {
+function afterKey(
+  sort: readonly SortKey[],
+  h: SearchHit & { shard: number },
+  last: NonNullable<ShardCursor['l']>,
+): number {
   for (let i = 0; i < sort.length; i++) {
     const x = h.sort?.[i] ?? null;
     const y = last.v?.[i] ?? null;

@@ -6,7 +6,17 @@
  */
 export type * from './types.js';
 export { SearchError, type SearchErrorCode } from './errors.js';
-export { createAnalyzer, DEFAULT_STOP_WORDS, normalize, stem, textOf, tokenize, valuesOf, type Analyzer, type Word } from './text.js';
+export {
+  createAnalyzer,
+  DEFAULT_STOP_WORDS,
+  normalize,
+  stem,
+  textOf,
+  tokenize,
+  valuesOf,
+  type Analyzer,
+  type Word,
+} from './text.js';
 export { parseQuery, isEmptyQuery, type ParsedQuery, type QueryTerm } from './query.js';
 export { bestCorrection, boundedDistance, surfaceForm, typoBudget, typoWeight } from './distance.js';
 export { bm25, idf, BM25_B, BM25_K1 } from './bm25.js';
@@ -25,5 +35,15 @@ export { mergeFacets, scaleFacets, topValues } from './facets.js';
 export { decodeCursor, encodeCursor, queryKey } from './cursor.js';
 export { annotate, escapeHtml, highlight, makeMatcher, termMatches, type TermMatcher } from './highlight.js';
 export { compareMerged, mergeSorted, reciprocalRankFusion, type SourcedHit } from './merge.js';
-export { checkFacets, checkSort, DEFAULT_FACET_LIMIT, DEFAULT_LIMIT, MAX_LIMIT, ms, now, paging, type Paging } from './request.js';
+export {
+  checkFacets,
+  checkSort,
+  DEFAULT_FACET_LIMIT,
+  DEFAULT_LIMIT,
+  MAX_LIMIT,
+  ms,
+  now,
+  paging,
+  type Paging,
+} from './request.js';
 export { gunzip, gunzipText, gzip, readNdjson } from './compress.js';

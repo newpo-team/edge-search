@@ -15,7 +15,10 @@ export const DEFAULT_STOP_WORDS: readonly string[] = [
 
 /** Lower-case and strip accents / combining marks (NFKD). `Café` → `cafe`, `ﬁ` → `fi`. */
 export function normalize(text: string): string {
-  return text.normalize('NFKD').replace(/\p{M}+/gu, '').toLowerCase();
+  return text
+    .normalize('NFKD')
+    .replace(/\p{M}+/gu, '')
+    .toLowerCase();
 }
 
 /**
@@ -45,6 +48,7 @@ const WORD_RE = /[\p{L}\p{N}\p{M}]+/gu;
 // Scripts written without spaces between words: segment these runs with Intl.Segmenter (or bigrams).
 const NOSPACE_RE =
   /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]+/gu;
+// eslint-disable-next-line no-control-regex -- the ASCII range starts at \x00
 const ASCII_RE = /^[\x00-\x7f]*$/;
 const KANA_RE = /[\p{Script=Hiragana}\p{Script=Katakana}]/u;
 

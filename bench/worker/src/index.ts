@@ -33,10 +33,18 @@ function shards(env: Env, layout: string): SqliteIndex[] {
   });
 }
 
+const cache = new Map<string, { ix: SearchIndex<Doc>; parts: SqliteIndex[] }>();
+
+/** One index object per layout and isolate (as the real search Worker keeps them). */
 function index(env: Env, layout: string): { ix: SearchIndex<Doc>; parts: SqliteIndex[] } {
+  const key = `${layout}:${rankWindow}`;
+  const hit = cache.get(key);
+  if (hit) return hit;
   const parts = shards(env, layout);
   const ix = parts.length === 1 ? parts[0]! : new ShardedIndex({ name: 'jobs', schema: jobSchema, shards: parts });
-  return { ix: ix as SearchIndex<Doc>, parts };
+  const v = { ix: ix as SearchIndex<Doc>, parts };
+  cache.set(key, v);
+  return v;
 }
 
 export default {
@@ -63,7 +71,8 @@ export default {
       }
       if (url.pathname === '/maintain' && req.method === 'POST') {
         const out = [];
-        for (const p of shards(env, layout)) out.push({ terms: await p.refreshTerms(), facets: await p.refreshStats() });
+        for (const p of shards(env, layout))
+          out.push({ terms: await p.refreshTerms(), facets: await p.refreshStats() });
         return Response.json({ shards: out, ms: Date.now() - t0 });
       }
       if (url.pathname === '/stats') {

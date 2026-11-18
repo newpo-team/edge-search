@@ -195,7 +195,8 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
     }
     const meta = await this.meta();
     let format = Number(meta.get('format') ?? 1);
-    if (format > FORMAT) throw new SearchError('schema_mismatch', `index ${this.name} uses storage format ${format}; upgrade edge-search`);
+    if (format > FORMAT)
+      throw new SearchError('schema_mismatch', `index ${this.name} uses storage format ${format}; upgrade edge-search`);
     while (format < FORMAT) {
       const step = MIGRATIONS[format + 1];
       if (step) await this.driver.batch(step(l));
@@ -226,15 +227,14 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
     const now_ = this.describe();
     const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
     const needsReindex =
-      !same(before.fields, now_.fields) || !same(before.filterable, now_.filterable) || !same(
-        { ...before.text, synonyms: undefined },
-        { ...now_.text, synonyms: undefined },
-      );
+      !same(before.fields, now_.fields) ||
+      !same(before.filterable, now_.filterable) ||
+      !same({ ...before.text, synonyms: undefined }, { ...now_.text, synonyms: undefined });
     // New sortable fields: add the column and backfill it from the stored body (rows written ≈ documents).
     const stmts: SqlStatement[] = [];
-    const cols = (await this.driver.batch([{ sql: `SELECT name FROM pragma_table_info(?)`, params: [l.docs] }]))[0]!.rows.map(
-      (r) => String(r.name),
-    );
+    const cols = (
+      await this.driver.batch([{ sql: `SELECT name FROM pragma_table_info(?)`, params: [l.docs] }])
+    )[0]!.rows.map((r) => String(r.name));
     for (const [field, col] of l.sortCols) {
       if (cols.includes(col)) continue;
       stmts.push({ sql: `ALTER TABLE ${l.docs} ADD COLUMN ${col}` });
@@ -340,7 +340,8 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
       const ja = JSON.stringify({ i: id, b: this.body(d), s: sortFields.map((f) => sortValue(d[f])) });
       const jb = JSON.stringify({ i: id, t: t.text, k: t.kw });
       const size = ja.length + jb.length;
-      if (size > this.opts.batchBytes * 4) throw new SearchError('too_large', `document ${id} is too large to index (${size} bytes)`);
+      if (size > this.opts.batchBytes * 4)
+        throw new SearchError('too_large', `document ${id} is too large to index (${size} bytes)`);
       if (ids.length && (bytes + size > this.opts.batchBytes || ids.length >= this.opts.batchDocs)) flush();
       ids.push(id);
       a.push(ja);
@@ -477,7 +478,10 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
         sql: `INSERT INTO ${l.facets} (field, value, n) SELECT j.value ->> 0, j.value ->> 1, j.value ->> 2 FROM json_each(?) j`,
         params: [JSON.stringify(rows.slice(i, i + 5000))],
       });
-    writes.push({ sql: `INSERT OR REPLACE INTO ${l.meta} (key, value) VALUES ('facets_at', ?)`, params: [new Date().toISOString()] });
+    writes.push({
+      sql: `INSERT OR REPLACE INTO ${l.meta} (key, value) VALUES ('facets_at', ?)`,
+      params: [new Date().toISOString()],
+    });
     const w = sumRows(await this.driver.batch(writes));
     return { rowsRead: total.rowsRead + w.rowsRead, rowsWritten: w.rowsWritten };
   }
@@ -512,7 +516,10 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
     let after = 0;
     for (;;) {
       const [r] = await this.driver.batch([
-        { sql: `SELECT rid, body FROM ${this.layout.docs} WHERE rid > ? ORDER BY rid LIMIT ?`, params: [after, pageSize] },
+        {
+          sql: `SELECT rid, body FROM ${this.layout.docs} WHERE rid > ? ORDER BY rid LIMIT ?`,
+          params: [after, pageSize],
+        },
       ]);
       if (!r!.rows.length) return;
       yield r!.rows.map((x) => JSON.parse(String(x.body)) as D);
@@ -593,7 +600,8 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
     });
     const total = Math.max(out.total, offset + hits.length);
     const pages = Math.max(1, Math.ceil(total / limit));
-    if (!after && !hits.length && page > 1 && out.total > 0 && page > pages) return this.search({ ...req, page: pages });
+    if (!after && !hits.length && page > 1 && out.total > 0 && page > pages)
+      return this.search({ ...req, page: pages });
     const last = out.rows.at(-1);
     const response: SearchResponse<D> = {
       hits,
@@ -996,7 +1004,10 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
    * (Walking the sort index and probing FTS5 per row looks cheaper on paper, but each FTS5 rowid probe re-reads the
    * terms' doclists, which measured 100× slower.)
    */
-  private broadSortPlan(ctx: QueryCtx, exp: Expansion): { statements: SqlStatement[]; read: (r: SqlResult[]) => Partial<PlanResult> } {
+  private broadSortPlan(
+    ctx: QueryCtx,
+    exp: Expansion,
+  ): { statements: SqlStatement[]; read: (r: SqlResult[]) => Partial<PlanResult> } {
     const l = this.layout;
     const m = this.matchExpr(ctx, exp)!;
     const sel = ctx.sort.map((k, i) => `d.${l.sortCols.get(k.field)!} AS s${i}`).join(', ');
@@ -1004,7 +1015,9 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
     const rs = this.rangeSql(ctx.filters, 'd', p);
     const cur = ctx.after ? this.sortCursorSql(ctx.sort, ctx.after, p) : '';
     p.push(ctx.limit + 1, ctx.after ? 0 : ctx.offset);
-    const where = [`d.rid IN (SELECT rowid FROM ${l.fts} WHERE ${l.fts} MATCH ?)`, rs, cur].filter(Boolean).join(' AND ');
+    const where = [`d.rid IN (SELECT rowid FROM ${l.fts} WHERE ${l.fts} MATCH ?)`, rs, cur]
+      .filter(Boolean)
+      .join(' AND ');
     const sql = `SELECT d.rid AS rid, d.id AS id, d.body AS body, ${sel} FROM ${l.docs} d WHERE ${where} ORDER BY ${this.sortOrder(ctx.sort)} LIMIT ? OFFSET ?`;
     return {
       statements: [{ sql, params: p }],
