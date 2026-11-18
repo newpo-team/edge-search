@@ -71,7 +71,6 @@ const runs: Array<[string, string]> = [
   ['local, 5M, one of 2 shards', 'local/l2s-5m'],
   ['local, 5M, 4 shards (sequential)', 'local/l4-5m'],
   ['local, 5M, one of 4 shards', 'local/l4s-5m'],
-  ['local, 5M, 4 shards, rankWindow 250k (sequential)', 'local/l4-5m-rw250k'],
   ['local, 5M, one of 4 shards, rankWindow 250k', 'local/l4s-5m-rw250k'],
 ];
 out.push(`| Run | ${classes.map((c) => `${c} p50 / p95 ms · rows`).join(' | ')} |`);
