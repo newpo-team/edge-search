@@ -21,13 +21,15 @@ const LAYOUTS: Record<string, string[]> = {
   '4': ['L4_0', 'L4_1', 'L4_2', 'L4_3'],
 };
 
+let rankWindow = 0;
+
 function shards(env: Env, layout: string): SqliteIndex[] {
   const names = LAYOUTS[layout];
   if (!names) throw new Error(`unknown layout ${layout}`);
   return names.map((b) => {
     const db = env[b] as D1Like | undefined;
     if (!db) throw new Error(`binding ${b} missing`);
-    return new SqliteIndex({ driver: d1Driver(db), name: 'jobs', schema: jobSchema, window: 1000 });
+    return new SqliteIndex({ driver: d1Driver(db), name: 'jobs', schema: jobSchema, window: 1000, rankWindow });
   });
 }
 
@@ -43,6 +45,7 @@ export default {
     if (env.BENCH_KEY && req.headers.get('authorization') !== `Bearer ${env.BENCH_KEY}`)
       return new Response('unauthorized', { status: 401 });
     const layout = url.searchParams.get('layout') ?? '1';
+    rankWindow = Number(url.searchParams.get('rankWindow') ?? 0);
     const t0 = Date.now();
     try {
       if (url.pathname === '/load' && req.method === 'POST') {
