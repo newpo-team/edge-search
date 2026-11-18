@@ -198,6 +198,7 @@ export class MemoryIndex<D extends Doc = Doc> implements SearchIndex<D> {
       const shown = project(storedPart(s, doc), req.fields);
       if (shown) hit.doc = shown;
       if (sort.length) hit.sort = sortCols.map((c) => c[d] ?? null);
+      if (req.hitCursors) hit.cursor = encodeCursor(key, keyOf(d, score));
       Object.assign(hit, annotate(doc, s.textFields, s.analyzer, matcher, req));
       return hit;
     });
@@ -216,6 +217,7 @@ export class MemoryIndex<D extends Doc = Doc> implements SearchIndex<D> {
       took: ms(now() - t0),
       version: this.version,
     };
+    if ('fallback' in m && m.fallback) res.meta = { fallback: true };
     if (m.corrections.size) res.suggestion = suggest(parsed.include.map((t) => t.raw), m.corrections, s);
     return res;
   }
