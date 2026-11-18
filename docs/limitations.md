@@ -31,7 +31,7 @@ Known limits and trade-offs, by backend. Most are deliberate — each one keeps 
 - **Approximate counts beyond the window**: `total` is extrapolated and facet counts are scaled when a query matches
   more than `window` documents (flags `totalExact` / `facetsExact`). Raise `window` for exactness at a cost in rows
   read.
-- **Sorted broad queries**: exact up to `sortScanLimit` matches (rows read ≈ 2–3 × matches), sorted within the window
+- **Sorted broad queries**: exact up to `sortScanLimit` matches (rows read ≈ 4 × matches, per shard), sorted within the window
   beyond it (`meta.sortExact: false`).
 - **No head-field bonus** (exact name match) as in the memory backend; FTS5 BM25 uses whole-row length
   normalization. Relevance on the judged set is on par with the memory backend (see relevance.md).

@@ -83,7 +83,7 @@ match. The planner is built around these two facts:
 | window          | the `window` (default 1,000) most recent matches: count, id range, facet values in one pass          | ≈ window × (3 + facets)         |
 | hits: relevance | FTS5 `ORDER BY rank` with query-time `bm25(w1, …, wn, 0)` weights, cursor condition on (rank, rowid) | ≈ limit (+ skipped for cursors) |
 | hits: empty q   | `rowid` order (insertion order)                                                                      | ≈ limit                         |
-| hits: sorted    | narrow: sort the window; broad: all matches joined to the sort columns (≤ `sortScanLimit`)           | window, or ≈ 2–3 × matches      |
+| hits: sorted    | narrow: sort the window; broad: all matches joined to the sort columns (≤ `sortScanLimit`)           | window, or ≈ 4 × matches        |
 
 - **Totals**: exact when the window holds every match; otherwise extrapolated from the window's density over the id
   range (`totalExact: false`) — accurate when matches are spread evenly over insertion order.
