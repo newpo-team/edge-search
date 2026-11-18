@@ -100,7 +100,7 @@ export interface SqliteIndexOptions<D extends Doc = Doc> {
   minPrefixLength?: number;
   /**
    * Broad sorted queries (more matches than `window`) are sorted exactly when the estimated match count is at most
-   * this (default 20,000; rows read ≈ 2–3 × matches). Above it, results are sorted within the window — the most
+   * this per shard (default 20,000; rows read ≈ 4 × matches). Above it, results are sorted within the window — the most
    * recently inserted matches — and `meta.sortExact` is false.
    */
   sortScanLimit?: number;

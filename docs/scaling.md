@@ -54,7 +54,7 @@ different shards proceed in parallel.
 | Option (sqlite)   | Default | Raise it                                                     | Lower it                                                      |
 | ----------------- | ------- | ------------------------------------------------------------ | ------------------------------------------------------------- |
 | `window`          | 1000    | exact counts/facets for more queries                         | fewer rows read per query (≈ window × (3 + facets))           |
-| `sortScanLimit`   | 20000   | exact sorting of broader queries (rows read ≈ 2–3 × matches) | cheaper sorted queries (window-sorted beyond)                 |
+| `sortScanLimit`   | 20000   | exact sorting of broader queries (rows read ≈ 4 × matches, per shard) | cheaper sorted queries (window-sorted beyond)                 |
 | `rankWindow`      | off     | —                                                            | bound latency on big shards: rank only the most recent N docs |
 | `prefixIndex`     | `[3]`   | `[2, 3]`: faster 2-letter prefixes (+17% size)               | `false`: smallest index                                       |
 | `minPrefixLength` | 3       | fewer, cheaper completions                                   | 2-letter typeahead (slow on big shards without `[2]`)         |
