@@ -6,6 +6,15 @@ All packages share one version.
 
 ## [Unreleased]
 
+### Fixed
+
+- Cursor paging of boosted queries repeated (or skipped) hits across pages when the recency origin defaulted to
+  "now": each page recomputed "now", so boosted scores drifted in their last digits and the cursor comparison let the
+  previous page's last hits back in. Affected every backend; most visible on sharded indexes. Cursors now pin the time
+  boosts are computed at (`t`), the sharded backend sends the pinned origin to every shard, and sqlite cursors also
+  pin the re-scoring window size (`d`), so every page re-scores the same candidates. Regression tests: a contract test
+  (all backends, including D1 and Durable Object SQLite) and multi-page sharded walks.
+
 ### Added
 
 - Ranking boosts: recency decay on a date field (`exp` / `gauss` / `linear`, bounded by `weight`) and numeric field

@@ -60,6 +60,7 @@ export {
   geohash,
   kmPerDegLng,
   numericMultiplier,
+  pinRanking,
   pointOf,
   recencyMultiplier,
   resolveRanking,

@@ -86,6 +86,22 @@ export function resolveRanking(
   return { recency, numeric, depth, fields };
 }
 
+/**
+ * The request's boosts with the recency origin fixed to `now` (when it defaults to "now"), so every page of a cursor
+ * walk — and every shard — scores with the same origin. Returns the value to pass as `boost`.
+ */
+export function pinRanking(
+  schema: ResolvedSchema,
+  req: Pick<SearchRequest, 'boost'>,
+  now: number,
+): RankingOptions | false | undefined {
+  if (req.boost === false) return false;
+  const o = req.boost ?? schema.source.ranking;
+  if (!o?.recency || o.recency.origin !== undefined) return req.boost;
+  const unit = o.recency.unit ?? 'ms';
+  return { ...o, recency: { ...o.recency, origin: now / UNIT_MS[unit as keyof typeof UNIT_MS] } };
+}
+
 /** Recency multiplier for a value (null / non-numeric = oldest: `1 − weight`). */
 export function recencyMultiplier(r: NonNullable<ResolvedRanking['recency']>, value: unknown): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return 1 - r.weight;

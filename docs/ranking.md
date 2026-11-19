@@ -52,6 +52,14 @@ beating a fresh partial match; the contract tests check that at 0.3.
 modifier(value))`. Negative or missing values count as 0. `max` caps the effect (default: at most ×2); `log1p`
 tames heavy-tailed values such as view counts.
 
+### Paging boosted results
+
+Cursors are exact for boosted queries: a cursor records the boosted score and a per-shard tie-break, the time the
+recency boost was computed at (so a default "now" origin doesn't drift between pages), and — on sqlite shards — the
+re-scoring window. Paging therefore walks a fixed ordering. On sqlite shards that ordering covers the re-scored
+candidates (`depth` per shard): once they are used up the response's `cursor` is null, so a walk returns at most
+`shards × depth` hits — raise `ranking.depth` if users page further (e.g. 4 shards × 250 = 1,000).
+
 ### How each backend applies them
 
 - **memory**: exactly, over every match.

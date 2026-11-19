@@ -17,6 +17,7 @@
  */
 import {
   checkNear,
+  pinRanking,
   resolveRanking,
   checkFacets,
   checkSort,
@@ -69,6 +70,8 @@ export interface ShardedIndexOptions<D extends Doc = Doc> {
 type ShardCursor = {
   c: Array<string | null | 0>;
   t?: number[];
+  /** Pinned time for recency boosts (every page and shard scores with the same origin). */
+  n?: number;
   l?: { s: number; v?: Array<number | string | null>; h: number };
 };
 
@@ -174,6 +177,8 @@ export class ShardedIndex<D extends Doc = Doc> implements SearchIndex<D> {
     const after = req.cursor ? decodeCursor<ShardCursor>(key, req.cursor) : null;
     if (after && (!Array.isArray(after.c) || after.c.length !== this.shards.length))
       throw new SearchError('invalid_cursor', 'cursor belongs to a different shard layout');
+    const pinnedAt = after?.n ?? Date.now();
+    const pinnedBoost = pinRanking(this.resolved, req, pinnedAt);
     if (!after && offset + limit > MAX_LIMIT)
       throw new SearchError(
         'invalid_request',
@@ -195,6 +200,7 @@ export class ShardedIndex<D extends Doc = Doc> implements SearchIndex<D> {
         }
         const sub: SearchRequest = {
           ...req,
+          boost: pinnedBoost,
           facetLimit: shardFacetLimit,
           hitCursors: true,
           ...(after
@@ -253,6 +259,7 @@ export class ShardedIndex<D extends Doc = Doc> implements SearchIndex<D> {
     const consumed = new Map<number, Tagged>();
     for (const h of merged) consumed.set(h.shard, h);
     const next: ShardCursor = {
+      n: pinnedAt,
       c: this.shards.map(() => null),
       t: this.shards.map((_, i) => results[i]?.total ?? after?.t?.[i] ?? 0),
     };
