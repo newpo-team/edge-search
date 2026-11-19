@@ -162,3 +162,64 @@ describe('failures', () => {
     expect(r.hits[0]!.score).toBeGreaterThan(0);
   });
 });
+
+describe('boosted cursors (regression: page 2 repeated page 1)', () => {
+  const T = Date.now();
+  const docs2 = [...jobs({ seed: 5, count: 3000 })].map((d, i) => ({ ...d, posted_ms: T - (i % 97) * 3_600_000 }));
+  const schema2 = {
+    ...jobSchema,
+    sortable: [...jobSchema.sortable, 'posted_ms'],
+    ranking: {
+      recency: { field: 'posted_ms', scale: 86_400_000 * 3, weight: 0.3 },
+      numeric: [{ field: 'salary_max', modifier: 'log1p' as const, factor: 0.02, max: 0.3 }],
+    },
+  };
+  type J2 = Job & { posted_ms: number };
+  const walk = async (ix: ShardedIndex<J2>, limit: number, pages: number) => {
+    const ids: string[] = [];
+    const scores: number[] = [];
+    let cursor: string | undefined;
+    let ended = false;
+    for (let i = 0; i < pages; i++) {
+      await new Promise((r) => setTimeout(r, 10)); // "now" moves between pages
+      const r: Awaited<ReturnType<typeof ix.search>> = await ix.search({ q: 'engineer', limit, cursor, fields: [] });
+      ids.push(...r.hits.map((h) => h.id));
+      scores.push(...r.hits.map((h) => h.score));
+      if (!r.cursor) {
+        ended = true;
+        break;
+      }
+      cursor = r.cursor;
+    }
+    return { ids, scores, ended };
+  };
+
+  for (const kind of ['sqlite', 'memory'] as const)
+    it(`${kind} shards: 6 pages without repeats or gaps, scores non-increasing`, async () => {
+      const mk = () =>
+        kind === 'sqlite'
+          ? new SqliteIndex<J2>({ driver: nodeDriver(new DatabaseSync(':memory:')), name: 'j', schema: schema2 })
+          : new MemoryIndex<J2>('j', schema2);
+      const ix = new ShardedIndex<J2>({ name: 'j', schema: schema2, shards: [mk(), mk(), mk()] });
+      await ix.upsert(docs2);
+      const w = await walk(ix, 20, 6);
+      expect(w.ids).toHaveLength(120);
+      expect(new Set(w.ids).size).toBe(120);
+      expect([...w.scores].sort((a, b) => b - a)).toEqual(w.scores);
+      // Same set as one big page (no gaps).
+      const one = (await ix.search({ q: 'engineer', limit: 120, fields: [] })).hits.map((h) => h.id);
+      expect(new Set(w.ids)).toEqual(new Set(one));
+    });
+
+  it('sqlite: the re-scoring window is fixed for the walk and paging ends cleanly when it is used up', async () => {
+    const s2 = { ...schema2, ranking: { ...schema2.ranking, depth: 30 } };
+    const mk = () => new SqliteIndex<J2>({ driver: nodeDriver(new DatabaseSync(':memory:')), name: 'j', schema: s2 });
+    const ix = new ShardedIndex<J2>({ name: 'j', schema: s2, shards: [mk(), mk(), mk()] });
+    await ix.upsert(docs2);
+    const w = await walk(ix, 7, 40);
+    expect(w.ended).toBe(true);
+    expect(w.ids).toHaveLength(90); // 3 shards × depth 30
+    expect(new Set(w.ids).size).toBe(90);
+    expect([...w.scores].sort((a, b) => b - a)).toEqual(w.scores);
+  });
+});

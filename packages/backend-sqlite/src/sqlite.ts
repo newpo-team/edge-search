@@ -139,7 +139,15 @@ export interface SqliteStats {
 }
 
 /** Resume point: rowid, rank or sort values, and `o: 1` when the results are the partial-match (OR) fallback. */
-type CursorState = { r: number; s?: number; v?: Array<number | string | null>; o?: 1 };
+type CursorState = {
+  r: number;
+  s?: number;
+  v?: Array<number | string | null>;
+  o?: 1;
+  /** Boosted queries: the pinned time recency was computed at, and the re-scoring window size. */
+  t?: number;
+  d?: number;
+};
 
 interface Expansion {
   /** include term index → alternatives (terms; prefix terms end with '*'). */
@@ -556,12 +564,14 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
     const filters = normalizeFilters(s, req.filters);
     const near = checkNear(s, req.near);
     const sort = checkSort(s, req.sort, near);
-    const ranking = resolveRanking(s, req);
     const facetFields = checkFacets(s, req.facets);
     const { limit, page, offset } = paging(req);
     const parsed = parseQuery(req.q, s.analyzer, { prefix: req.prefix });
     const key = queryKey(req);
     const after = req.cursor ? decodeCursor<CursorState>(key, req.cursor) : null;
+    // Recency boosts default to "now": pin it (and the re-scoring window) for the whole cursor walk.
+    const pinned = after?.t ?? Date.now();
+    const ranking = resolveRanking(s, req, pinned);
     const fuzzy = req.fuzzy !== false;
     const stats = { rowsRead: 0, statements: 0, trips: 0 };
     const run = async (stmts: SqlStatement[]) => {
@@ -585,6 +595,7 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
       after,
       req,
       mode: after?.o ? 'or' : 'and',
+      pinned,
       near,
       ranking: ranking && parsed.include.length && !sort.length ? ranking : null,
     };
@@ -956,7 +967,7 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
         `SELECT h.rid AS rid, h.rank AS rank, ${bodyCols}${boostCols} FROM (SELECT f.rowid AS rid, f.rank AS rank FROM ${from} ` +
         `WHERE ${l.fts} MATCH ? AND f.rank MATCH ? ${rw} ${rs ? `AND ${rs}` : ''} ${cur} ORDER BY f.rank LIMIT ? OFFSET ?) h ` +
         `JOIN ${l.docs} d ON d.rid = h.rid ORDER BY h.rank, h.rid`;
-      const lim = boosted ? [Math.max(boosted.depth, ctx.offset + take), 0] : [take, skip];
+      const lim = boosted ? [this.boostWindow(ctx, boosted), 0] : [take, skip];
       hp.push(m, this.weights(), ...(rw ? [this.opts.rankWindow] : []), ...rp, ...curP, ...lim);
     } else {
       kind = 'rid';
@@ -1039,7 +1050,8 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
         const rid = Number(x.rid);
         if (kind === 'rank' && ctx.ranking) {
           const sc = Number(x.boosted);
-          return { id: String(x.id), body: x.body, score: sc, cursor: { r: rid, s: sc } as CursorState };
+          const cur: CursorState = { r: rid, s: sc, t: ctx.pinned, d: this.boostWindow(ctx, ctx.ranking) };
+          return { id: String(x.id), body: x.body, score: sc, cursor: cur };
         }
         if (kind === 'rank') {
           const rank = Number(x.rank);
@@ -1102,6 +1114,11 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
   }
 
   /** ORDER BY for sort keys: nulls last in both directions, then insertion order. */
+  /** Candidates re-scored for boosts: fixed for a cursor walk (taken from the cursor), else depth ∪ the page end. */
+  private boostWindow(ctx: QueryCtx, r: ResolvedRanking): number {
+    return ctx.after?.d ?? Math.max(r.depth, ctx.offset + ctx.limit + 1);
+  }
+
   /** SQL for a sort key: a column, or the squared distance from `near` for `_distance`. */
   private sortExpr(ctx: QueryCtx, field: string): string {
     if (field === DISTANCE) {
@@ -1182,6 +1199,8 @@ function facetSql(fields: readonly string[], from: string): { cte: string; group
 const GEO_FIELD = '_geo';
 
 interface QueryCtx {
+  /** Time recency boosts are computed at (pinned across a cursor walk). */
+  pinned: number;
   near: NearFilter | null;
   /** Boosts to apply (text queries in relevance order only). */
   ranking: ResolvedRanking | null;

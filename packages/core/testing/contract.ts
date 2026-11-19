@@ -23,6 +23,8 @@ export type Product = {
   stars?: number;
   lat?: number;
   lng?: number;
+  /** Last activity, epoch ms close to "now" (recency boosts with the default origin). */
+  touched?: number;
 };
 
 export const schema: SearchSchema<Product> = {
@@ -30,7 +32,7 @@ export const schema: SearchSchema<Product> = {
   fields: { name: { weight: 5 }, title: { weight: 3 }, tags: { weight: 2 }, description: { weight: 1 } },
   filterable: ['tags', 'category'],
   facets: ['tags', 'category'],
-  sortable: ['name', 'rank', 'price', 'updated', 'stars'],
+  sortable: ['name', 'rank', 'price', 'updated', 'stars', 'touched'],
   geo: { lat: 'lat', lng: 'lng' },
   text: { synonyms: { film: ['video'] } },
 };
@@ -43,6 +45,9 @@ export const products: Product[] = [
   { id: 'avatar-studio', name: 'Avatar Studio', title: 'Photo avatars', tags: ['AI Avatars'], description: 'Photos into avatars.', category: 'generator', rank: 4, updated: 10, lat: 40.6782, lng: -73.9442 },
   { id: 'kling', name: 'Kling', title: '可灵 AI 视频生成', tags: ['Text to Video'], description: '快手推出的人工智能视频生成模型，支持文本生成视频。', category: 'generator', rank: 6, price: 10, updated: 290, stars: 1, lat: 39.9042, lng: 116.4074 },
 ]; // prettier-ignore
+
+const T0 = Date.now();
+products.forEach((p, i) => (p.touched = T0 - [5, 1, 3, 9, 2, 4][i]! * 3_600_000));
 
 export type Factory = (s: SearchSchema<Product>, docs: Product[]) => Promise<SearchIndex<Product>>;
 
@@ -278,6 +283,30 @@ export function runContract(name: string, make: Factory, caps: Capabilities = {}
         cursor = r.cursor;
       }
       expect(seen).toEqual(all);
+    });
+
+    it('pages boosted results with the default "now" origin: no repeats, no gaps, stable order', async () => {
+      const b = await make(schema, products);
+      // Origin defaults to the current time, which moves between pages; cursors must pin it.
+      const boost = {
+        recency: { field: 'touched', scale: 3_600_000, weight: 0.5 },
+        numeric: [{ field: 'stars', modifier: 'log1p' as const, max: 0.3 }],
+      };
+      const seen: string[] = [];
+      const scores: number[] = [];
+      let cursor: string | undefined;
+      for (let i = 0; i < 10; i++) {
+        await new Promise((r) => setTimeout(r, 15));
+        const r: Awaited<ReturnType<typeof b.search>> = await b.search({ q: 'video', boost, limit: 2, cursor });
+        seen.push(...r.hits.map((h) => h.id));
+        scores.push(...r.hits.map((h) => h.score));
+        if (!r.cursor) break;
+        cursor = r.cursor;
+      }
+      expect(new Set(seen).size).toBe(seen.length);
+      expect([...seen].sort()).toEqual((await ids(b, { q: 'video', limit: 100 })).sort());
+      expect(seen.length).toBeGreaterThanOrEqual(5); // ≥ 3 pages of 2
+      expect([...scores].sort((x, y) => y - x)).toEqual(scores);
     });
 
     it('filters by radius and sorts by distance', async () => {

@@ -70,7 +70,8 @@ export interface MemorySnapshot<D extends Doc = Doc> {
 export const snapshotKey = (name: string, version: string): string =>
   `${name.split('/').map(encodeURIComponent).join('/')}/${encodeURIComponent(version)}/memory.json.gz`;
 
-type CursorState = { v: unknown[] | null; s: number; q: number };
+/** Resume point: sort values, score, insertion sequence; `t` pins the time recency boosts were computed at. */
+type CursorState = { v: unknown[] | null; s: number; q: number; t?: number };
 
 export class MemoryIndex<D extends Doc = Doc> implements SearchIndex<D> {
   readonly backend = 'memory' as const;
@@ -155,13 +156,15 @@ export class MemoryIndex<D extends Doc = Doc> implements SearchIndex<D> {
     const filters = normalizeFilters(s, req.filters);
     const near = checkNear(s, req.near);
     const sort = checkSort(s, req.sort, near);
-    const ranking = resolveRanking(s, req);
     const facetFields = checkFacets(s, req.facets);
     const { limit, page: askedPage } = paging(req);
     const parsed = parseQuery(req.q, s.analyzer, { prefix: req.prefix });
     const engine = this.built();
     const key = queryKey(req);
     const after = req.cursor ? decodeCursor<CursorState>(key, req.cursor) : null;
+    // Recency boosts default to "now": pin it for the whole cursor walk so scores don't drift between pages.
+    const pinned = after?.t ?? Date.now();
+    const ranking = resolveRanking(s, req, pinned);
 
     let allow: Uint8Array | null = null;
     // Distance from the `near` point per document (NaN: no point).
@@ -199,6 +202,7 @@ export class MemoryIndex<D extends Doc = Doc> implements SearchIndex<D> {
       v: sort.length ? sortCols.map((c) => c[d] ?? null) : null,
       s: score,
       q: this.orderSeq[d]!,
+      ...(ranking ? { t: pinned } : {}),
     });
     const cmp = (a: CursorState, b: CursorState) => compareKeys(sort, a, b);
     if (sort.length) ranked = [...ranked].sort((a, b) => cmp(keyOf(a[0], a[1]), keyOf(b[0], b[1])));
