@@ -495,7 +495,9 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
         sqls.push(`WITH ${fs.cte} ${fields.slice(g, g + COMPOUND_MAX).map((_, k) => fs.group(g + k)).join(' UNION ALL ')}`);
       }
       for (let from = lo - 1; from < hi; from += chunk) {
-        const res = await this.driver.batch(sqls.map((sql) => ({ sql, params: [from, from + chunk] })));
+        // one call per statement: a batch is one transaction, and D1 meters a 10 s window per database
+        const res: Awaited<ReturnType<typeof this.driver.batch>> = [];
+        for (const sql of sqls) res.push(...(await this.driver.batch([{ sql, params: [from, from + chunk] }])));
         const rows = res.flatMap((r) => r.rows);
         for (const r of res) total.rowsRead += r.rowsRead;
         for (const row of rows) {
