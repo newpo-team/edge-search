@@ -478,7 +478,9 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
   async refreshStats(chunk = 200_000): Promise<{ rowsRead: number; rowsWritten: number }> {
     await this.ready();
     const l = this.layout;
-    const [range] = await this.driver.batch([{ sql: `SELECT min(rid) AS lo, max(rid) AS hi FROM ${l.docs}` }]);
+    // two scalar subqueries: SQLite answers a lone min() / max() from the rowid b-tree, but `min(rid), max(rid)` in one
+    // SELECT scans every document
+    const [range] = await this.driver.batch([{ sql: `SELECT (SELECT min(rid) FROM ${l.docs}) AS lo, (SELECT max(rid) FROM ${l.docs}) AS hi` }]);
     const lo = Number(range!.rows[0]?.lo ?? 0);
     const hi = Number(range!.rows[0]?.hi ?? 0);
     const counts = new Map<string, Map<string, number>>();
@@ -521,21 +523,36 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
   async refreshTerms(minDocs = 2): Promise<{ terms: number; rowsRead: number; rowsWritten: number }> {
     await this.ready();
     const l = this.layout;
+    // One small transaction per leading-character range instead of one statement over the whole vocabulary: each
+    // range is replaced atomically (DELETE + INSERT in one batch) and no single call holds the database for long
+    // (a D1 database serves one query at a time; multi-second statements starve everything else).
+    const total = { rowsRead: 0, rowsWritten: 0 };
+    for (const [lo, hi] of TERM_RANGES) {
+      const where = hi === null ? 'term >= ?' : 'term >= ? AND term < ?';
+      const leadWhere = hi === null ? 'lead >= ?' : 'lead >= ? AND lead < ?';
+      const bounds = hi === null ? [lo] : [lo, hi];
+      const res = await this.driver.batch([
+        { sql: `DELETE FROM ${l.terms} WHERE ${leadWhere}`, params: bounds },
+        {
+          sql:
+            `INSERT INTO ${l.terms} (lead, len, term, df) SELECT substr(term, 1, 1), length(term), term, max(doc) FROM ${l.vcol} ` +
+            `WHERE ${where} AND col != 'kw' AND length(term) >= 4 GROUP BY term HAVING max(doc) >= ?`,
+          params: [...bounds, minDocs],
+        },
+      ]);
+      const r = sumRows(res);
+      total.rowsRead += r.rowsRead;
+      total.rowsWritten += r.rowsWritten;
+    }
     const res = await this.driver.batch([
-      { sql: `DELETE FROM ${l.terms}` },
-      {
-        sql:
-          `INSERT INTO ${l.terms} (lead, len, term, df) SELECT substr(term, 1, 1), length(term), term, max(doc) FROM ${l.vcol} ` +
-          `WHERE col != 'kw' AND length(term) >= 4 GROUP BY term HAVING max(doc) >= ?`,
-        params: [minDocs],
-      },
       { sql: `SELECT count(*) AS n FROM ${l.terms}` },
       {
         sql: `INSERT OR REPLACE INTO ${l.meta} (key, value) VALUES ('terms_at', ?)`,
         params: [new Date().toISOString()],
       },
     ]);
-    return { terms: Number(res[2]!.rows[0]?.n ?? 0), ...sumRows(res) };
+    const r = sumRows(res);
+    return { terms: Number(res[0]!.rows[0]?.n ?? 0), rowsRead: total.rowsRead + r.rowsRead, rowsWritten: total.rowsWritten + r.rowsWritten };
   }
 
   /** Streams every stored document in insertion order (backups / exports), `pageSize` rows per round trip. */
@@ -1253,3 +1270,9 @@ function sumRows(res: SqlResult[]): { rowsRead: number; rowsWritten: number } {
 }
 
 export type { KeywordFilter };
+
+/** Leading-character ranges for the chunked vocabulary rebuild: everything below '0', digits, each ASCII letter, the rest. */
+const TERM_RANGES: [string, string | null][] = (() => {
+  const b = ['', '0', ':', ...'abcdefghijklmnopqrstuvwxyz', '{'];
+  return b.map((lo, i) => [lo, b[i + 1] ?? null] as [string, string | null]);
+})();
