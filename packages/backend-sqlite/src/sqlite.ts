@@ -489,11 +489,16 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
     if (fields.length) {
       // One statement per chunk reads each document once for all facet fields.
       const fs = facetSql(fields, `${l.docs} d WHERE d.rid > ? AND d.rid <= ?`);
-      const sql = `WITH ${fs.cte} ${fields.map((_, i) => fs.group(i)).join(' UNION ALL ')}`;
+      // D1 caps a compound SELECT at 5 terms (SQLITE_MAX_COMPOUND_SELECT): UNION at most COMPOUND_MAX fields per statement
+      const sqls: string[] = [];
+      for (let g = 0; g < fields.length; g += COMPOUND_MAX) {
+        sqls.push(`WITH ${fs.cte} ${fields.slice(g, g + COMPOUND_MAX).map((_, k) => fs.group(g + k)).join(' UNION ALL ')}`);
+      }
       for (let from = lo - 1; from < hi; from += chunk) {
-        const [r] = await this.driver.batch([{ sql, params: [from, from + chunk] }]);
-        total.rowsRead += r!.rowsRead;
-        for (const row of r!.rows) {
+        const res = await this.driver.batch(sqls.map((sql) => ({ sql, params: [from, from + chunk] })));
+        const rows = res.flatMap((r) => r.rows);
+        for (const r of res) total.rowsRead += r.rowsRead;
+        for (const row of rows) {
           const f = fields[Number(String(row.k).slice(1))]!;
           let m = counts.get(f);
           if (!m) counts.set(f, (m = new Map()));
@@ -1211,6 +1216,9 @@ function facetSql(fields: readonly string[], from: string): { cte: string; group
     },
   };
 }
+
+/** Most SELECTs one compound statement may hold on D1 (its SQLITE_MAX_COMPOUND_SELECT is 5). */
+const COMPOUND_MAX = 4;
 
 /** Pseudo field name for geohash cell tokens. */
 const GEO_FIELD = '_geo';
