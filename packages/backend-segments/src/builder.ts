@@ -681,13 +681,15 @@ class TypoCollector {
   ) {}
   add(term: string, df: number): void {
     if (term.length < 4 || term.length > 40 || df < this.minDf) return;
-    const key = `${term[0]}${term.length}`;
-    let g = this.groups.get(key);
-    if (!g) this.groups.set(key, (g = []));
-    g.push([term, df]);
-    if (g.length > this.max * 2) {
-      g.sort((a, b) => b[1] - a[1]);
-      g.length = this.max;
+    // Groups by (first letter, length), and by (second letter, length) for typos in the first letter.
+    for (const key of [`${term[0]}${term.length}`, `~${term[1]}${term.length}`]) {
+      let g = this.groups.get(key);
+      if (!g) this.groups.set(key, (g = []));
+      g.push([term, df]);
+      if (g.length > this.max * 2) {
+        g.sort((a, b) => b[1] - a[1]);
+        g.length = this.max;
+      }
     }
   }
   /** `[u32 indexLength][index JSON: {group: [offset, length]}][group JSON arrays]`. */

@@ -96,6 +96,9 @@ Known limits and trade-offs, by backend. Most are deliberate — each one keeps 
 - **Phrases** are verified against the stored text of an over-fetched candidate list (3× the page + 50): a phrase
   query can miss matches beyond it, and its total is estimated. Exclusion phrases likewise.
 - **Boosts re-score the top `depth` BM25 candidates** (as on sqlite).
+- **Collapse** groups the top `collapse.depth` candidates (default max(200, 5 × groups to the page end), retried
+  never — `collapseExact: false` when more matches exist); values come from the facet column, else stored documents.
+- **Disjunctive facets** cost one more counting pass per facet with an active filter on its own field.
 - **Typo candidates** are the 2,048 most frequent terms per (first letter, length) per segment (terms seen once are
   not candidates in segments of ≥ 1,000 documents).
 - **No head-field bonus**; BM25 uses one idf per term across fields (like FTS5) and per-segment average field lengths,

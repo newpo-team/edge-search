@@ -327,7 +327,8 @@ export class SegmentReader {
 
   // ---- typo candidates ----------------------------------------------------------------------------------------
 
-  async typoGroup(first: string, len: number): Promise<Array<[string, number]>> {
+  /** Typo candidates by (first letter, length), or with `second` by (second letter, length). */
+  async typoGroup(letter: string, len: number, second = false): Promise<Array<[string, number]>> {
     const key = this.key('typo');
     this.typoIndex ??= (async () => {
       const h = await this.pages.read(key, 0, 4);
@@ -335,7 +336,7 @@ export class SegmentReader {
       return JSON.parse(fromUtf8(await this.pages.read(key, 4, 4 + il))) as Record<string, [number, number]>;
     })();
     const index = await this.typoIndex;
-    const g = index[`${first}${len}`];
+    const g = index[`${second ? '~' : ''}${letter}${len}`];
     if (!g) return [];
     const il = readU32(await this.pages.read(key, 0, 4), 0);
     const at = 4 + il + g[0];

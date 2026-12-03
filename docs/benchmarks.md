@@ -200,3 +200,25 @@ Rows read are identical for every class whose code path did not change between t
 | browse   | 13898            | 13898           | 25 ms             | 9 ms             | 52.8 ms           |
 
 <!-- /RESULTS -->
+
+## Segments backend (R2)
+
+The [`segments`](segments-design.md) backend on Cloudflare: 10M and 100M synthetic job postings (same generator,
+schema and 66-query suite as above) built offline on batch CPU containers and uploaded to R2, queried from a Worker
+in IAD. Reproduce: [bench/segments/README.md](../bench/segments/README.md); raw results in `bench/results/segments/`.
+
+**Method.** Each query runs once **cold** (a fresh index object with no isolate cache and no Cache API: every page from
+R2) and 1 + 5 times **warm** (isolate page LRU + Cache API). Workers freezes timers during CPU work, so the in-Worker
+cold time counts only I/O waits (¹); warm latency is measured at the client and includes the network hop (²); CPU time
+per class comes from Workers analytics (`workersInvocationsAdaptive`, p50 of the class's requests; the runner pauses
+70 s between classes) (³). Peak MB = the most page + decoded-postings bytes one query held (⁴; budget 16 MiB, plus reads
+in flight). $ per million queries (⁵) = $0.30 request + CPU-ms × $0.02/M + R2 GETs × $0.36/M at list prices beyond
+the included allowances (Workers Paid: 10M requests, 30M CPU-ms, R2 10M Class B per month — checked 2026-12-03); warm
+queries read ~0 R2 objects, so their cost is request + CPU.
+
+**Build.** 10M documents: 10 containers × 1M in ~3 min wall (≈ 9–10k docs/s per 2-vCPU container, ≤ 1.2 GB RSS) or
+one 10M segment on one container in 26 min (3.2 GB RSS). 100M: 10 containers × 10M in ~30 min wall (≤ 3.4 GB RSS
+each). Index size: **413–415 bytes per document** (postings 204, stored documents 163, doc-value columns 26, id table 20)
+vs ≈ 1,780 for sqlite with the default prefix index: 4.1 GB for 10M, 41 GB for 100M.
+
+<!-- SEGMENTS-TABLES -->

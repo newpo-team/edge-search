@@ -82,3 +82,21 @@ describe('segments writes', () => {
     await expect(ix.upsert([...jobs({ seed: 5, count: 6 })])).rejects.toThrow(/offline/);
   });
 });
+
+describe('segments export', () => {
+  it('pages every live document once, in stamp order, resumable', async () => {
+    const ix = make();
+    const docs = [...jobs({ seed: 6, count: 250 })];
+    await ix.upsert(docs.slice(0, 120));
+    await ix.upsert(docs.slice(120));
+    await ix.remove(['j6-3', 'j6-200']);
+    const seen: string[] = [];
+    let from: number | null = 0;
+    while (from !== null) {
+      const p: { docs: Job[]; next: number | null } = await ix.exportPage(from, 37);
+      seen.push(...p.docs.map((d) => d.id));
+      from = p.next;
+    }
+    expect(seen).toEqual(docs.map((d) => d.id).filter((id) => id !== 'j6-3' && id !== 'j6-200'));
+  });
+});
