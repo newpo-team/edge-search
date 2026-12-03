@@ -4,6 +4,16 @@
  * rebuilds it in one pass (batch your upserts). Fit: up to ~50k short documents — cap by snapshot size (keep it at
  * ≤ ~5–10 MB gzipped) rather than by count.
  *
+ * Snapshot format v3 (written since 0.2) is gzipped NDJSON, streamed both ways so a Worker never holds the compressed
+ * object, its text and the parsed snapshot at once (docs/architecture.md#memory-snapshots):
+ *
+ *     {"v":3,"backend":"memory","name":…,"version":…,"fingerprint":…,"nextSeq":…,"docs":N,"fields":[…]}
+ *     {"s":seq,"h":"head terms","n":[tokens per text field],"d":{…document…}}      × N, in index order
+ *     {"p":fieldIndex,"t":[["term",[doc,tf,doc,tf,…]],…]}                          posting chunks (≤ ~50k numbers)
+ *     {"end":true,"docs":N,"chunks":C}                                             trailer (detects truncation)
+ *
+ * v2 snapshots (one JSON object) are still read; any other version is rebuilt from the source.
+ *
  * @module
  */
 import {
@@ -15,8 +25,12 @@ import {
   DEFAULT_FACET_LIMIT,
   docId,
   encodeCursor,
+  blobStream,
   gunzipText,
-  gzip,
+  gzipStream,
+  ndjsonStream,
+  putStream,
+  readLines,
   makeMatcher,
   normalize,
   surfaceForm,
@@ -52,7 +66,20 @@ import {
 } from '@edge-search/core';
 import { Engine, type SerializedEngine } from './engine.js';
 
-/** The JSON stored in a snapshot object. */
+/** First line of a v3 snapshot (see the module docs). */
+export interface SnapshotHeader {
+  v: 3;
+  backend: 'memory';
+  name: string;
+  version: string;
+  fingerprint: string;
+  nextSeq: number;
+  docs: number;
+  /** Text fields, in posting-field order. */
+  fields: string[];
+}
+
+/** The v2 snapshot: one JSON object (what {@link MemoryIndex.toSnapshot} returns; still readable from R2). */
 export interface MemorySnapshot<D extends Doc = Doc> {
   v: 2;
   backend: 'memory';
@@ -112,6 +139,84 @@ export class MemoryIndex<D extends Doc = Doc> implements SearchIndex<D> {
     m.engine = Engine.restore(m.resolved, s.index, s.docs);
     if (m.engine.size !== m.docs.size)
       throw new SearchError('schema_mismatch', 'snapshot index and documents disagree');
+    return m;
+  }
+
+  /**
+   * Thaws a snapshot from a byte stream of its (already gunzipped) NDJSON, building the index as lines arrive: peak
+   * memory ≈ the loaded index plus one line. Reads v3, and v2 (one line, so buffered as before). Throws a
+   * `schema_mismatch` SearchError on an unknown version, another schema or a corrupt / truncated snapshot.
+   */
+  static async fromStream<D extends Doc>(
+    schema: SearchSchema<D>,
+    stream: ReadableStream<Uint8Array>,
+    store?: BlobStore,
+  ): Promise<MemoryIndex<D>> {
+    const bad = (why: string) => new SearchError('schema_mismatch', `corrupt snapshot: ${why}`);
+    // Our own lines are bounded (≤ ~50k numbers or one document); a v2 snapshot is one long line.
+    const lines = readLines(stream, { maxLineLength: Infinity });
+    let n = 0;
+    const parse = (raw: string): Record<string, unknown> => {
+      n++;
+      try {
+        return JSON.parse(raw) as Record<string, unknown>;
+      } catch {
+        throw bad(`line ${n} is not JSON`);
+      }
+    };
+    const first = await lines.next();
+    if (first.done) throw bad('empty');
+    const head = parse(first.value);
+    if (head.v === 2) {
+      await lines.return(undefined);
+      return MemoryIndex.fromSnapshot(schema, head as unknown as MemorySnapshot<D>, store);
+    }
+    if (head.v !== 3 || head.backend !== 'memory')
+      throw new SearchError('schema_mismatch', `unknown memory snapshot format ${JSON.stringify(head.v)}`);
+    const h = head as unknown as SnapshotHeader;
+    const m = new MemoryIndex<D>(h.name, schema, h.version, undefined, store);
+    if (h.fingerprint !== m.resolved.fingerprint)
+      throw new SearchError('schema_mismatch', 'snapshot was built with a different schema');
+    const F = m.resolved.textFields.length;
+    const docs: D[] = [];
+    const seqs: number[] = [];
+    const heads: string[] = [];
+    const lengths = Array.from({ length: F }, () => [] as number[]);
+    const postings = Array.from({ length: F }, () => new Map<string, number[]>());
+    let chunks = 0;
+    let ended = false;
+    for await (const raw of lines) {
+      if (!raw) continue;
+      if (ended) throw bad('data after the trailer');
+      const r = parse(raw);
+      if ('d' in r) {
+        if (chunks) throw bad(`line ${n}: document after postings`);
+        const ls = r.n as number[];
+        docs.push(r.d as D);
+        seqs.push(r.s as number);
+        heads.push(r.h as string);
+        for (let fi = 0; fi < F; fi++) lengths[fi]!.push(ls[fi] ?? 0);
+      } else if ('p' in r) {
+        const map = postings[r.p as number];
+        if (!map) throw bad(`line ${n}: unknown field ${String(r.p)}`);
+        for (const [t, list] of r.t as Array<[string, number[]]>) map.set(t, list);
+        chunks++;
+      } else if (r.end === true) {
+        if (r.docs !== docs.length || r.chunks !== chunks || h.docs !== docs.length) throw bad('counts disagree');
+        ended = true;
+      } else throw bad(`line ${n}: unknown record`);
+    }
+    if (!ended) throw bad('truncated');
+    docs.forEach((d, i) => {
+      const id = docId(m.resolved, d);
+      m.docs.set(id, d);
+      m.seqs.set(id, seqs[i]!);
+    });
+    if (m.docs.size !== docs.length) throw bad('duplicate ids');
+    m.nextSeq = h.nextSeq;
+    m.order = docs;
+    m.orderSeq = seqs;
+    m.engine = Engine.fromParts(m.resolved, { postings, lengths, heads }, docs);
     return m;
   }
 
@@ -276,15 +381,54 @@ export class MemoryIndex<D extends Doc = Doc> implements SearchIndex<D> {
     };
   }
 
-  /** Writes the snapshot to the store as `<name>/<version>/memory.json.gz` (immutable: new version, new key). */
+  /**
+   * The v3 snapshot, one JSON line at a time (no newline), generated lazily from the live index (see the module
+   * docs). Later writes don't affect a walk in progress: it serializes the index as built when it started.
+   */
+  *snapshotLines(): Generator<string> {
+    const engine = this.built();
+    const order = this.order;
+    const seqs = this.orderSeq;
+    const header: SnapshotHeader = {
+      v: 3,
+      backend: 'memory',
+      name: this.name,
+      version: this.version,
+      fingerprint: this.resolved.fingerprint,
+      nextSeq: this.nextSeq,
+      docs: order.length,
+      fields: [...this.resolved.textFields],
+    };
+    yield JSON.stringify(header);
+    for (let i = 0; i < order.length; i++)
+      yield JSON.stringify({ s: seqs[i], h: engine.headOf(i), n: engine.lengthsOf(i), d: order[i] });
+    let chunks = 0;
+    for (const c of engine.postingChunks()) {
+      chunks++;
+      yield JSON.stringify({ p: c.field, t: c.terms });
+    }
+    yield JSON.stringify({ end: true, docs: order.length, chunks });
+  }
+
+  /**
+   * Streams the v3 snapshot to the store as `<name>/<version>/memory.json.gz` (immutable: new version, new key):
+   * serialized, gzipped and uploaded part by part, so it holds at most one upload part (8 MiB) beyond the index.
+   */
   async snapshot(): Promise<string | null> {
     if (!this.store) return null;
     const key = snapshotKey(this.name, this.version);
-    await this.store.put(key, await gzip(JSON.stringify(this.toSnapshot())), {
-      httpMetadata: { contentType: 'application/json', contentEncoding: 'gzip' },
-      customMetadata: { docs: String(this.docs.size), fingerprint: this.resolved.fingerprint },
+    await putStream(this.store, key, ndjsonStream(this.snapshotLines()).pipeThrough(gzipStream()), {
+      httpMetadata: { contentType: 'application/x-ndjson', contentEncoding: 'gzip' },
+      customMetadata: { docs: String(this.docs.size), fingerprint: this.resolved.fingerprint, format: '3' },
     });
     return key;
+  }
+
+  /** Every document in index order, `pageSize` per page (exports; no copy of the whole index). */
+  async *export(pageSize = 1000): AsyncGenerator<D[]> {
+    this.built();
+    const order = this.order;
+    for (let i = 0; i < order.length; i += pageSize) yield order.slice(i, i + pageSize);
   }
 
   private put(docs: Iterable<D>): number {
@@ -333,7 +477,25 @@ export function suggest(raw: readonly string[], corrections: ReadonlyMap<string,
     .join(' ');
 }
 
-/** Loads a snapshot written by {@link MemoryIndex.snapshot}; null when the key doesn't exist. */
+/**
+ * Streams the snapshot of `name` @ `version` into an index ({@link MemoryIndex.fromStream}); null when the key doesn't
+ * exist. Throws on an unusable snapshot (callers rebuild from the source).
+ */
+export async function loadIndex<D extends Doc>(
+  store: BlobStore,
+  name: string,
+  version: string,
+  schema: SearchSchema<D>,
+): Promise<MemoryIndex<D> | null> {
+  const obj = await store.get(snapshotKey(name, version));
+  if (!obj) return null;
+  return MemoryIndex.fromStream(schema, await blobStream(obj, { gzip: true }), store);
+}
+
+/**
+ * Loads a v2 snapshot as one object, buffering the compressed bytes, the text and the parsed object at once.
+ * @deprecated Reads v2 only and peaks at ~3× the index size; use {@link loadIndex}.
+ */
 export async function loadSnapshot<D extends Doc>(
   store: BlobStore,
   name: string,

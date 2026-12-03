@@ -31,6 +31,13 @@ export interface SerializedEngine {
   heads: string[];
 }
 
+/** What {@link Engine.fromParts} adopts (array index = text field index of the schema). */
+export interface EngineParts {
+  postings: Array<Map<string, number[]>>;
+  lengths: number[][];
+  heads: string[];
+}
+
 export interface EngineMatch {
   /** [docIndex, score], best first (ties: lower doc index first). */
   ranked: Array<[number, number]>;
@@ -107,6 +114,16 @@ export class Engine {
     return new Engine(schema, { postings, lengths, heads, ...Engine.columns(schema, docs) });
   }
 
+  /**
+   * Assembles an engine from parts read incrementally (snapshot v3): postings per text field (term → [docIndex, tf,
+   * …]), token counts per field and doc, head-field terms per doc. The arrays are adopted, not copied.
+   */
+  static fromParts(schema: ResolvedSchema, parts: EngineParts, docs: readonly Record<string, unknown>[]): Engine {
+    if (parts.postings.length !== schema.textFields.length || parts.lengths.length !== schema.textFields.length)
+      throw new Error('engine parts do not match the schema text fields');
+    return new Engine(schema, { ...parts, ...Engine.columns(schema, docs) });
+  }
+
   static restore(schema: ResolvedSchema, s: SerializedEngine, docs: readonly Record<string, unknown>[]): Engine {
     if (s.v !== 2) throw new Error(`unknown memory index format ${String((s as { v?: unknown }).v)}`);
     return new Engine(schema, {
@@ -131,6 +148,37 @@ export class Engine {
         docs.map((d) => sortValue(d[f])),
       );
     return { keywords, sortValues };
+  }
+
+  /** Head-field terms of a doc (snapshot v3 writes it on the doc's line). */
+  headOf(doc: number): string {
+    return this.heads[doc] ?? '';
+  }
+
+  /** Token count per text field of a doc (snapshot v3 writes them on the doc's line). */
+  lengthsOf(doc: number): number[] {
+    return this.lengths.map((l) => l[doc] ?? 0);
+  }
+
+  /**
+   * The postings in chunks of at most ~`maxNumbers` numbers each (one huge posting list is its own chunk): what
+   * snapshot v3 writes, one chunk per line, so no serialization of the whole index exists at once.
+   */
+  *postingChunks(maxNumbers = 50_000): Generator<{ field: number; terms: Array<[string, number[]]> }> {
+    for (let fi = 0; fi < this.postings.length; fi++) {
+      let terms: Array<[string, number[]]> = [];
+      let n = 0;
+      for (const e of this.postings[fi]!) {
+        if (terms.length && n + e[1].length > maxNumbers) {
+          yield { field: fi, terms };
+          terms = [];
+          n = 0;
+        }
+        terms.push(e);
+        n += e[1].length;
+      }
+      if (terms.length) yield { field: fi, terms };
+    }
   }
 
   toJSON(): SerializedEngine {
