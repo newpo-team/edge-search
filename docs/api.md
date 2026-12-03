@@ -339,3 +339,5 @@ All validation errors are `SearchError` with a stable `code`:
 | `schema_mismatch`                                 | 409           | stored index built with an incompatible schema |
 | `too_large`                                       | 413           | document or request too large                  |
 | `backend_error`                                   | 502           | storage failure                                |
+
+The worker adds `unauthorized` (401), `forbidden` (403), `rate_limited` (429) and `not_configured` (500/501).

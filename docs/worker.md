@@ -11,6 +11,7 @@ wrangler r2 bucket create search-data                       # staging / exports 
 wrangler queues create search-ingest                        # optional: bulk ingestion
 wrangler secret put SEARCH_ADMIN_KEYS                       # comma-separated, read + write
 wrangler secret put SEARCH_KEYS                             # comma-separated, search only
+wrangler secret put SEARCH_API_KEYS                         # optional: scoped, rate-limited keys (JSON)
 wrangler deploy
 ```
 
@@ -42,8 +43,8 @@ Common options: `public` (search without a key), `cacheTtl` (cache GET searches 
 
 ## HTTP API
 
-All responses are JSON. Errors: `{"error": {"code", "message"}}` (400 validation, 401 no/invalid key, 403 search key
-on a write, 404 unknown index/route, 409 schema mismatch, 413 too large, 502 storage).
+All responses are JSON. Errors: `{"error": {"code", "message"}}` (400 validation, 401 no/invalid key, 403 key without that operation or
+index, 429 over the key's rate limit, 404 unknown index/route, 409 schema mismatch, 413 too large, 502 storage).
 
 | Method & path                             | Key           | Body / query                                                                                                                                                                                                                                       |
 | ----------------------------------------- | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -73,6 +74,53 @@ Request bodies are limited to `maxBodyBytes` (config, default 10 MiB). `Content-
 is enforced on the bytes actually read, so a missing or false length can't push a large body into memory; over the
 limit the response is `413 too_large`. Raise it with care: a JSON body is held as bytes, text and parsed documents at
 once (≈ 3–5× its size in a 128 MB isolate). Bulk loads belong in R2 (below).
+
+## API keys, scopes and rate limits
+
+Three secrets, all optional and combinable:
+
+| Secret              | Format                         | Grants                                                    |
+| ------------------- | ------------------------------ | --------------------------------------------------------- |
+| `SEARCH_ADMIN_KEYS` | comma-separated keys           | every operation on every index                            |
+| `SEARCH_KEYS`       | comma-separated keys           | `read` on every index                                     |
+| `SEARCH_API_KEYS`   | JSON array of scoped key specs | the listed operations on the listed indexes, rate-limited |
+
+```jsonc
+// wrangler secret put SEARCH_API_KEYS
+[
+  { "name": "site", "key": "…", "indexes": ["jobs"], "ops": ["read"], "rateLimit": "RL_SITE" },
+  { "name": "importer", "sha256": "<hex SHA-256 of the key>", "indexes": ["jobs"], "ops": ["read", "write"] },
+]
+```
+
+- **Operations**: `read` = search, `GET /documents/:id`, list indexes (filtered to the key's indexes); `write` = upsert,
+  delete, ingest, hybrid vectors and backfill; `admin` = stats, maintenance, export, snapshot, vector status. Default `["read"]`; `indexes` default all.
+- **`sha256`** instead of `key` keeps the plain key out of the secret (`printf %s "$KEY" | sha256sum`).
+- Wrong scope → 403 `forbidden`; unknown key → 401 (or an anonymous search on a `public` index, as before).
+
+Rate limits use the [Workers Rate Limiting binding](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/):
+
+```jsonc
+// wrangler.jsonc (Wrangler ≥ 4.36)
+"ratelimits": [
+  { "name": "RL_SITE", "namespace_id": "1001", "simple": { "limit": 600, "period": 60 } },
+  { "name": "RL_KEYS", "namespace_id": "1002", "simple": { "limit": 100, "period": 60 } },
+  { "name": "RL_ANON", "namespace_id": "1003", "simple": { "limit": 30, "period": 10 } },
+],
+// SEARCH_CONFIG
+"rateLimits": { "keys": "RL_KEYS", "anonymous": "RL_ANON" }
+```
+
+A key's own `rateLimit` binding wins over `rateLimits.keys`; every request of the key counts once (counter key
+`key:<name>`). `rateLimits.anonymous` counts keyless searches of public indexes per client IP (`cf-connecting-ip`) —
+coarse (shared IPs, mobile carriers), meant as abuse protection. Over the limit: 429 `rate_limited`. A configured
+binding missing from the environment is a 500 (fail closed). Service-binding RPC is never limited or checked (it is
+private to your account).
+
+Binding limits (Cloudflare docs, checked 2026-12): `period` is 10 or 60 seconds; counts are per Cloudflare location and
+eventually consistent, so limits are approximate (a burst can pass the limit before counters sync) — use a Durable
+Object counter if you need exact global quotas. The docs list no separate charge for the binding. Rate limiting
+bindings don't show in the dashboard: watch 429s in Workers Logs.
 
 ## Service-binding RPC
 

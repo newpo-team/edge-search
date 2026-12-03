@@ -13,5 +13,10 @@
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["SearchShard"] }],
   "services": [{ "binding": "SEARCH", "service": "edge-search-test", "entrypoint": "SearchService" }],
   "r2_buckets": [{ "binding": "DATA", "bucket_name": "test-data" }],
-  "vars": { "SEARCH_ADMIN_KEYS": "admin-key-1,admin-key-2", "SEARCH_KEYS": "search-key" },
+  "ratelimits": [{ "name": "RL_TEST", "namespace_id": "1001", "simple": { "limit": 3, "period": 60 } }],
+  "vars": {
+    "SEARCH_ADMIN_KEYS": "admin-key-1,admin-key-2",
+    "SEARCH_KEYS": "search-key",
+    "SEARCH_API_KEYS": "[{\"key\": \"products-reader\", \"name\": \"products-reader\", \"indexes\": [\"products\"]}, {\"key\": \"sharded-writer\", \"indexes\": [\"sharded\"], \"ops\": [\"read\", \"write\"]}, {\"sha256\": \"a4ae87b73fa5645e6aee415a6f72be4dcbd99d057a7b40cb1b867c181d179260\", \"name\": \"hashed\", \"indexes\": [\"products\"], \"ops\": [\"read\"]}, {\"key\": \"limited-key\", \"name\": \"limited\", \"rateLimit\": \"RL_TEST\"}]",
+  },
 }
