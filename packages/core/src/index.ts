@@ -22,12 +22,12 @@ export {
   bestCorrection,
   boundedDistance,
   FIRST_LETTER_MIN_LENGTH,
-  firstLetterCandidate,
   surfaceForm,
   typoBudget,
   typoWeight,
 } from './distance.js';
 export { bm25, idf, BM25_B, BM25_K1 } from './bm25.js';
+export { fuzzyTerms, deleteKeys, DELETE_KEY_PREFIX } from './fuzzy.js';
 export { hash53, shardOf } from './hash.js';
 export { docId, project, resolveSchema, storedPart, type ResolvedSchema } from './schema.js';
 export {
