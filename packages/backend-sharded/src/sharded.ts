@@ -19,6 +19,7 @@ import {
   checkNear,
   pinRanking,
   resolveRanking,
+  checkCollapse,
   checkFacets,
   disjunctiveFields,
   checkSort,
@@ -173,6 +174,7 @@ export class ShardedIndex<D extends Doc = Doc> implements SearchIndex<D> {
     checkSort(this.resolved, req.sort, checkNear(this.resolved, req.near));
     resolveRanking(this.resolved, req);
     disjunctiveFields(req, checkFacets(this.resolved, req.facets), filters);
+    if (checkCollapse(this.resolved, req)) return this.searchCollapsed(req, t0);
     const { limit, page, offset } = paging(req);
     const key = queryKey(req);
     const after = req.cursor ? decodeCursor<ShardCursor>(key, req.cursor) : null;
@@ -322,7 +324,119 @@ export class ShardedIndex<D extends Doc = Doc> implements SearchIndex<D> {
     this.version = res.version;
     return res;
   }
+
+  /**
+   * Collapsed search: every shard collapses its own matches and returns its first (skipped + limit) groups; groups of
+   * the same value from several shards merge into the best hit, with counts summed. Paging is by group count (the
+   * cursor holds the groups already returned), so page N re-reads N pages of groups per shard: cost grows with depth.
+   * Counts and totals are exact only when every shard returned all of its groups exactly.
+   */
+  private async searchCollapsed(req: SearchRequest, t0: number): Promise<SearchResponse<D>> {
+    const { limit, page, offset } = paging(req);
+    const key = queryKey(req);
+    const after = req.cursor ? decodeCursor<CollapseCursor>(key, req.cursor) : null;
+    if (after && !(Number.isInteger(after.g) && after.g >= 0))
+      throw new SearchError('invalid_cursor', 'not a cursor of a collapsed search');
+    const skip = after ? after.g : offset;
+    if (skip + limit > MAX_LIMIT)
+      throw new SearchError(
+        'invalid_request',
+        `collapsed results are limited to ${MAX_LIMIT} groups on a sharded index`,
+      );
+    const pinnedAt = after?.n ?? Date.now();
+    const facetLimit = req.facetLimit ?? DEFAULT_FACET_LIMIT;
+    const shardFacetLimit = Math.ceil(facetLimit * 1.5) + 10;
+    const timeout = req.timeoutMs ?? this.o.timeoutMs;
+    const statuses: ShardStatus[] = [];
+    const sub: SearchRequest = {
+      ...req,
+      boost: pinRanking(this.resolved, req, pinnedAt),
+      facetLimit: shardFacetLimit,
+      hitCursors: false,
+      cursor: undefined,
+      page: 1,
+      limit: skip + limit,
+    };
+    const results = await Promise.all(
+      this.shards.map(async (s, i) => {
+        const st = now();
+        try {
+          const r = await withTimeout(s.search(sub), timeout, `shard ${i}`);
+          statuses[i] = { shard: i, ok: true, took: ms(now() - st) };
+          return r;
+        } catch (e) {
+          if (e instanceof SearchError && CALLER_ERRORS.has(e.code)) throw e;
+          statuses[i] = { shard: i, ok: false, took: ms(now() - st), error: String((e as Error)?.message ?? e) };
+          if (!this.o.allowPartial)
+            throw new SearchError('backend_error', `shard ${i} failed: ${statuses[i]!.error}`, { cause: e });
+          return null;
+        }
+      }),
+    );
+    const partial = statuses.some((x) => !x.ok);
+    let ok = results.map((r, i) => (r ? ([i, r] as const) : null)).filter((x) => !!x) as Array<
+      readonly [number, SearchResponse<D>]
+    >;
+    const isFallback = (r: SearchResponse<D>) => r.meta?.fallback === true;
+    if (ok.some(([, r]) => !isFallback(r) && r.total > 0)) ok = ok.filter(([, r]) => !isFallback(r));
+    type Tagged = SearchHit<D> & { shard: number; pos: number };
+    const lists: Tagged[][] = ok.map(([i, r]) => r.hits.map((h, pos) => ({ ...h, shard: i, pos })));
+    const all = kWayMerge(lists, compareHits(req.sort ?? []), 0, Infinity);
+    const groups: Tagged[] = [];
+    const byValue = new Map<string, Tagged>();
+    for (const h of all) {
+      const v = h.group?.value ?? null;
+      const g = v === null ? undefined : byValue.get(v);
+      if (g) g.group = { value: v, count: g.group!.count + (h.group?.count ?? 1) };
+      else {
+        const ng = { ...h, group: { value: v, count: h.group?.count ?? 1 } };
+        groups.push(ng);
+        if (v !== null) byValue.set(v, ng);
+      }
+    }
+    // Exact when every shard returned all of its groups, exactly (no cursor = nothing beyond its list).
+    const exact = !partial && ok.every(([, r]) => r.collapseExact !== false && r.cursor === null);
+    const shown = groups.slice(skip, skip + limit);
+    const more = skip + shown.length < groups.length || ok.some(([, r]) => r.cursor !== null);
+    const total = exact ? groups.length : Math.max(groups.length, skip + shown.length + (more ? 1 : 0));
+    const res: SearchResponse<D> = {
+      hits: shown.map(({ shard: _s, pos: _p, cursor: _c, ...h }) => h) as SearchHit<D>[],
+      facets: mergeFacets(
+        ok.map(([, r]) => r.facets),
+        facetLimit,
+      ),
+      total,
+      totalExact: exact,
+      facetsExact:
+        !partial &&
+        ok.every(([, r]) => r.facetsExact) &&
+        !ok.some(([, r]) => Object.values(r.facets).some((v) => Object.keys(v).length >= shardFacetLimit)),
+      collapseExact: exact,
+      page: after ? 0 : page,
+      pages: Math.max(1, Math.ceil(total / limit)),
+      limit,
+      cursor:
+        more && shown.length
+          ? encodeCursor(key, { g: skip + shown.length, n: pinnedAt } satisfies CollapseCursor)
+          : null,
+      took: ms(now() - t0),
+      version: ok.map(([, r]) => r.version).join('.'),
+      meta: {
+        shards: statuses,
+        rowsRead: ok.reduce((a, [, r]) => a + Number(r.meta?.rowsRead ?? 0), 0),
+        matches: ok.reduce((a, [, r]) => a + Number(r.meta?.matches ?? r.total), 0),
+      },
+    };
+    const sug = ok.map(([, r]) => r.suggestion).find(Boolean);
+    if (sug) res.suggestion = sug;
+    if (partial) res.partial = true;
+    this.version = res.version;
+    return res;
+  }
 }
+
+/** Cursor of a collapsed search: groups returned so far and the pinned recency origin. */
+type CollapseCursor = { g: number; n: number };
 
 function compareHits(sort: readonly SortKey[]) {
   return (a: SearchHit & { shard: number; pos: number }, b: SearchHit & { shard: number; pos: number }) => {

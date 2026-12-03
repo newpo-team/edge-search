@@ -46,6 +46,8 @@ Known limits and trade-offs, by backend. Most are deliberate — each one keeps 
   list cannot be lifted by a boost.
 - **Keyword filter tokens are 53-bit hashes**: a collision between two values of the same field is possible in
   theory (≈ 10⁻⁶ for 100k distinct values).
+- **Collapse is window-limited**: groups come from the first `collapse.depth` matches (≤ 5,000) in result order;
+  beyond that, counts and totals are lower bounds (`collapseExact: false`).
 - **Typo correction needs `refreshTerms()`** for best results (otherwise it scans the live vocabulary, bounded at 20k
   terms per letter, and cannot correct a substituted or dropped first letter); new words are corrected after the next
   refresh. Since the second vocabulary key, `refreshTerms()` writes ≈ 2 rows per kept term (was 1).
@@ -54,7 +56,8 @@ Known limits and trade-offs, by backend. Most are deliberate — each one keeps 
 
 ## sharded
 
-- Page × limit ≤ 1000 (use cursors to go deeper).
+- Page × limit ≤ 1000 (use cursors to go deeper). Collapsed results page by group count, ≤ 1,000 groups deep, and
+  each page re-reads the earlier groups on every shard.
 - Scores use per-shard statistics (see sharding.md). Ties are broken by shard, not insertion order.
 - Changing the number of shards needs a backfill (doubling moves half of each shard).
 

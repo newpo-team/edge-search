@@ -77,6 +77,19 @@ describe('HTTP API', () => {
     }
   });
 
+  it('parses collapse from the query string', async () => {
+    const r = (await (
+      await call('/v1/indexes/products/search?q=video&collapse=category&sort=rank', { headers: reader })
+    ).json()) as SearchResponse;
+    expect(r.hits.map((h) => [h.id, h.group])).toEqual([
+      ['heygen', { value: 'generator', count: 4 }],
+      ['descript', { value: 'editor', count: 1 }],
+    ]);
+    expect(r.collapseExact).toBe(true);
+    const bad = await call('/v1/indexes/products/search?collapse=category&collapseDepth=0', { headers: reader });
+    expect(bad.status).toBe(400);
+  });
+
   it('parses near, distance sort and boost switches from the query string', async () => {
     const r = (await (
       await call('/v1/indexes/products/search?near=40.7128,-74.006,50&sort=_distance&boost=0', { headers: reader })

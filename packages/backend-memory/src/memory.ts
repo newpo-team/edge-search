@@ -18,6 +18,7 @@
  */
 import {
   annotate,
+  checkCollapse,
   checkFacets,
   disjunctiveFields,
   withoutField,
@@ -264,6 +265,7 @@ export class MemoryIndex<D extends Doc = Doc> implements SearchIndex<D> {
     const near = checkNear(s, req.near);
     const sort = checkSort(s, req.sort, near);
     const facetFields = checkFacets(s, req.facets);
+    const collapse = checkCollapse(s, req);
     const { limit, page: askedPage } = paging(req);
     const parsed = parseQuery(req.q, s.analyzer, { prefix: req.prefix });
     const engine = this.built();
@@ -323,14 +325,34 @@ export class MemoryIndex<D extends Doc = Doc> implements SearchIndex<D> {
     const cmp = (a: CursorState, b: CursorState) => compareKeys(sort, a, b);
     if (sort.length) ranked = [...ranked].sort((a, b) => cmp(keyOf(a[0], a[1]), keyOf(b[0], b[1])));
 
-    const total = ranked.length;
+    // Collapse: the best match per value (ranked is in result order, so the first one seen), with the group's size.
+    let units = ranked;
+    const groups = new Map<number, { value: string | null; count: number }>();
+    if (collapse) {
+      const col = engine.keywords.get(collapse.field)!;
+      const best = new Map<string, { value: string | null; count: number }>();
+      units = [];
+      for (const u of ranked) {
+        const value = col[u[0]]?.[0] ?? null;
+        const g = value === null ? undefined : best.get(value);
+        if (g) g.count++;
+        else {
+          const ng = { value, count: 1 };
+          if (value !== null) best.set(value, ng);
+          groups.set(u[0], ng);
+          units.push(u);
+        }
+      }
+    }
+    const total = units.length;
     const pages = Math.max(1, Math.ceil(total / limit));
     let start: number;
     if (after) {
-      start = ranked.findIndex(([d, sc]) => cmp(keyOf(d, sc), after) > 0);
+      // Groups are in the order of their best hits: resume after the last group shown.
+      start = units.findIndex(([d, sc]) => cmp(keyOf(d, sc), after) > 0);
       if (start < 0) start = total;
     } else start = (Math.min(askedPage, pages) - 1) * limit;
-    const slice = ranked.slice(start, start + limit);
+    const slice = units.slice(start, start + limit);
 
     const facets: Record<string, Record<string, number>> = {};
     // Disjunctive facets: one more match over the base filters, in the same all-words / partial mode as the results.
@@ -360,6 +382,8 @@ export class MemoryIndex<D extends Doc = Doc> implements SearchIndex<D> {
       if (sort.length) hit.sort = sortCols.map((c) => c[d] ?? null);
       if (req.hitCursors) hit.cursor = encodeCursor(key, keyOf(d, score));
       if (dist && !Number.isNaN(dist[d]!)) hit.distanceKm = Math.round(dist[d]! * 1000) / 1000;
+      const g = groups.get(d);
+      if (g) hit.group = { ...g };
       Object.assign(hit, annotate(doc, s.textFields, s.analyzer, matcher, req));
       return hit;
     });
@@ -378,7 +402,11 @@ export class MemoryIndex<D extends Doc = Doc> implements SearchIndex<D> {
       took: ms(now() - t0),
       version: this.version,
     };
-    if ('fallback' in m && m.fallback) res.meta = { fallback: true };
+    if (collapse) {
+      res.collapseExact = true;
+      res.meta = { matches: ranked.length };
+    }
+    if ('fallback' in m && m.fallback) res.meta = { ...res.meta, fallback: true };
     if (m.corrections.size)
       res.suggestion = suggest(
         parsed.include.map((t) => t.raw),

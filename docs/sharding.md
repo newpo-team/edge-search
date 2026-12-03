@@ -19,6 +19,10 @@ Each search goes to every shard in parallel:
   right; `facetsExact` is false if a shard's list was cut);
 - "every word must match" is global: if any shard has full matches, other shards' partial-match fallbacks are
   dropped;
+- **collapse**: every shard collapses its own matches; groups with the same value from several shards (a video's
+  clips are spread by id hash) merge into the best hit with counts summed. Counts are exact only when every shard
+  returned all its groups; paging re-reads earlier groups per shard;
+- disjunctive facets are computed per shard and summed like other facets;
 - a shard that throws or exceeds `timeoutMs` (default 5 s) is skipped: `partial: true`, `meta.shards[i].error`.
   `allowPartial: false` throws instead. Validation errors are thrown before any shard is called.
 

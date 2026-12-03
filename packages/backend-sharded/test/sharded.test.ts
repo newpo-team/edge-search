@@ -223,3 +223,36 @@ describe('boosted cursors (regression: page 2 repeated page 1)', () => {
     expect([...w.scores].sort((a, b) => b - a)).toEqual(w.scores);
   });
 });
+
+describe('collapse across shards', () => {
+  it('merges groups of the same value from several shards, summing counts', async () => {
+    const shards = [0, 1, 2].map((i) => new MemoryIndex<Product>('c' + i, productSchema));
+    const ix = new ShardedIndex<Product>({ name: 'c', schema: productSchema, shards });
+    const many = Array.from({ length: 60 }, (_, i) => ({
+      id: `v${i}`,
+      name: `Clip ${i}`,
+      title: 'video clip',
+      tags: [],
+      description: '',
+      category: `video${i % 4}`,
+      rank: i,
+    }));
+    await ix.upsert(many);
+    expect(new Set(many.filter((d) => d.category === 'video0').map((d) => ix.shardOf(d.id))).size).toBeGreaterThan(1);
+    const r = await ix.search({ q: 'clip', collapse: { field: 'category' }, sort: [{ field: 'rank' }] });
+    expect(r.hits.map((h) => h.id)).toEqual(['v0', 'v1', 'v2', 'v3']);
+    expect(r.hits.map((h) => h.group)).toEqual([0, 1, 2, 3].map((i) => ({ value: `video${i}`, count: 15 })));
+    expect(r).toMatchObject({ total: 4, totalExact: true, collapseExact: true });
+    expect(r.meta?.matches).toBe(60);
+    const p1 = await ix.search({ q: 'clip', collapse: { field: 'category' }, sort: [{ field: 'rank' }], limit: 3 });
+    const p2 = await ix.search({
+      q: 'clip',
+      collapse: { field: 'category' },
+      sort: [{ field: 'rank' }],
+      limit: 3,
+      cursor: p1.cursor!,
+    });
+    expect(p2.hits.map((h) => h.id)).toEqual(['v3']);
+    expect(p2.cursor).toBeNull();
+  });
+});

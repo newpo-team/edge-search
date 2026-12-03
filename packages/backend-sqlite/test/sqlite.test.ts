@@ -67,3 +67,42 @@ describe('first-letter typos', () => {
     expect(Number(fmt[0]!.value)).toBe(2);
   });
 });
+
+describe('collapse beyond the candidate window', () => {
+  const many = Array.from({ length: 300 }, (_, i) => ({
+    ...products[0]!,
+    id: `p${i}`,
+    name: `Item ${i}`,
+    category: `c${i % 30}`,
+  }));
+
+  it('flags groups built from a window and walks every group with cursors', async () => {
+    const ix = open();
+    await ix.upsert(many);
+    const small = await ix.search({ collapse: { field: 'category', depth: 20 }, limit: 50 });
+    expect(small.collapseExact).toBe(false);
+    expect(small.totalExact).toBe(false);
+    expect(small.hits).toHaveLength(20); // 20 candidates, one per group
+    expect(small.hits.every((h) => h.group?.count === 1)).toBe(true); // lower bounds
+    expect(small.cursor).not.toBeNull();
+    // Default depth (200): the cursor walk still sees each group exactly once.
+    const seen: string[] = [];
+    let cursor: string | undefined;
+    for (let i = 0; i < 20; i++) {
+      const r: Awaited<ReturnType<typeof ix.search>> = await ix.search({
+        collapse: { field: 'category' },
+        limit: 7,
+        cursor,
+      });
+      seen.push(...r.hits.map((h) => h.group!.value!));
+      for (const h of r.hits) expect(h.group?.count).toBeLessThanOrEqual(10); // 200 candidates of 300: lower bounds
+      if (!r.cursor) break;
+      cursor = r.cursor;
+    }
+    expect(seen).toHaveLength(30);
+    expect(new Set(seen).size).toBe(30);
+    const all = await ix.search({ collapse: { field: 'category', depth: 400 } });
+    expect(all).toMatchObject({ total: 30, totalExact: true, collapseExact: true });
+    expect(all.hits.every((h) => h.group?.count === 10)).toBe(true);
+  });
+});

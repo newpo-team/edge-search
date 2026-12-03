@@ -208,8 +208,26 @@ export interface SearchRequest {
   hitCursors?: boolean;
   /** Override the schema's ranking boosts for this text query (`false` = plain BM25). */
   boost?: RankingOptions | false;
+  /**
+   * Collapse results by a keyword field: one hit per distinct value (the best one in the requested order), with the
+   * number of matching documents sharing it in `hit.group`. `total` / paging then count groups.
+   */
+  collapse?: CollapseOptions;
   /** Only documents within `radiusKm` of a point (needs `schema.geo`). Sort by distance with `sort: [{ field: '_distance' }]`. */
   near?: NearFilter;
+}
+
+export interface CollapseOptions {
+  /**
+   * A `filterable` or `facets` field (stored). Arrays collapse on their first value; documents without a value are not
+   * collapsed (each is its own group, `value: null`).
+   */
+  field: string;
+  /**
+   * Window-limited backends (sqlite): matches examined per shard to build groups (default max(200, 5 × groups up to the
+   * end of the page), at most 5,000). The memory backend always groups every match.
+   */
+  depth?: number;
 }
 
 export interface SearchHit<D extends Doc = Doc> {
@@ -228,6 +246,8 @@ export interface SearchHit<D extends Doc = Doc> {
   cursor?: string;
   /** Distance from `near` in kilometres (when the request had `near`). */
   distanceKm?: number;
+  /** With `collapse`: the group's value and how many matching documents share it (this one included). */
+  group?: { value: string | null; count: number };
 }
 
 export interface ShardStatus {
@@ -247,6 +267,11 @@ export interface SearchResponse<D extends Doc = Doc> {
   totalExact: boolean;
   /** False when facet counts were extrapolated from a sample of the matches. */
   facetsExact: boolean;
+  /**
+   * With `collapse`: false when groups were built from a window of the matches (sqlite: the top `depth` per shard), so
+   * group counts are lower bounds and groups whose every match lies beyond the window are missing.
+   */
+  collapseExact?: boolean;
   page: number;
   pages: number;
   limit: number;
