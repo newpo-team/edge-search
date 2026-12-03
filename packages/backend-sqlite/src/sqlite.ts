@@ -145,6 +145,20 @@ export interface SqliteIndexOptions<D extends Doc = Doc> {
 }
 
 /** What `stats()` reports. */
+/** A stored document as the sqlite backend keeps it: rowid (insertion order), id and the stored JSON body text. */
+export interface StoredRow {
+  rid: number;
+  id: string;
+  body: string;
+}
+
+export interface ExportOptions {
+  /** Resume behind this rowid (default 0: from the start). */
+  after?: number;
+  /** Rows per round trip (default 1,000). */
+  pageSize?: number;
+}
+
 export interface SqliteStats {
   docs: number;
   version: number;
@@ -687,21 +701,103 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
     };
   }
 
-  /** Streams every stored document in insertion order (backups / exports), `pageSize` rows per round trip. */
-  async *export(pageSize = 1000): AsyncGenerator<D[]> {
-    await this.ready();
-    let after = 0;
+  /**
+   * Streams every stored document in insertion (rowid) order, `pageSize` rows per round trip (backups / exports).
+   * `after` resumes behind a rowid (see `exportPages()` for the position of each page).
+   */
+  async *export(o: number | ExportOptions = {}): AsyncGenerator<D[]> {
+    for await (const page of this.exportPages(typeof o === 'number' ? { pageSize: o } : o))
+      yield page.rows.map((x) => JSON.parse(x.body) as D);
+  }
+
+  /**
+   * Streams the stored rows in rowid (insertion) order, one page per round trip: `{ rows, after }`, where `after` is
+   * the position to resume from (pass it as `after` to continue behind this page). Bodies are the stored JSON text,
+   * unparsed. Memory: one page.
+   */
+  async *exportPages(o: ExportOptions = {}): AsyncGenerator<{ rows: StoredRow[]; after: number }> {
+    let after = Math.max(0, Math.floor(o.after ?? 0));
     for (;;) {
-      const [r] = await this.driver.batch([
-        {
-          sql: `SELECT rid, body FROM ${this.layout.docs} WHERE rid > ? ORDER BY rid LIMIT ?`,
-          params: [after, pageSize],
-        },
-      ]);
-      if (!r!.rows.length) return;
-      yield r!.rows.map((x) => JSON.parse(String(x.body)) as D);
-      after = Number(r!.rows.at(-1)!.rid);
+      const page = await this.exportRows(after, o.pageSize);
+      if (!page.rows.length) return;
+      after = page.rows.at(-1)!.rid;
+      yield { rows: page.rows, after };
+      if (page.next === null) return;
     }
+  }
+
+  /**
+   * One page of stored rows with rowid > `after`, in rowid order (`limit` rows, default 1,000). `next` is the position
+   * to continue from, or null when this page reached the end. Resumable: a rowid position stays valid while documents
+   * are written (new documents get higher rowids; updates keep theirs).
+   */
+  async exportRows(after = 0, limit = 1000): Promise<{ rows: StoredRow[]; next: number | null; rowsRead: number }> {
+    await this.ready();
+    const n = Math.max(1, Math.floor(limit));
+    const [r] = await this.driver.batch([
+      {
+        sql: `SELECT rid, id, body FROM ${this.layout.docs} WHERE rid > ? ORDER BY rid LIMIT ?`,
+        params: [Math.max(0, Math.floor(after)), n],
+      },
+    ]);
+    const rows = r!.rows.map((x) => ({ rid: Number(x.rid), id: String(x.id), body: String(x.body) }));
+    return { rows, next: rows.length === n ? rows.at(-1)!.rid : null, rowsRead: r!.rowsRead };
+  }
+
+  /** Stored rows by id (rowid, id, stored JSON text), in the order of `ids`; missing ids are skipped. */
+  async getRows(ids: readonly string[]): Promise<{ rows: StoredRow[]; rowsRead: number }> {
+    await this.ready();
+    if (!ids.length) return { rows: [], rowsRead: 0 };
+    const [r] = await this.driver.batch([
+      {
+        sql: `SELECT d.rid, d.id, d.body FROM json_each(?) j JOIN ${this.layout.docs} d ON d.id = j.value ORDER BY j.key`,
+        params: [JSON.stringify(ids.map(String))],
+      },
+    ]);
+    return {
+      rows: r!.rows.map((x) => ({ rid: Number(x.rid), id: String(x.id), body: String(x.body) })),
+      rowsRead: r!.rowsRead,
+    };
+  }
+
+  /**
+   * Up to `n` stored rows at random positions of the rowid range (spot checks while moving a shard). One round trip
+   * of `n` single-row statements; rows read ≈ n. Duplicates are dropped, so fewer may come back on small indexes.
+   */
+  async sampleRows(n: number, random: () => number = Math.random): Promise<{ rows: StoredRow[]; rowsRead: number }> {
+    await this.ready();
+    const l = this.layout;
+    const [range] = await this.driver.batch([
+      { sql: `SELECT (SELECT min(rid) FROM ${l.docs}) AS lo, (SELECT max(rid) FROM ${l.docs}) AS hi` },
+    ]);
+    const lo = Number(range!.rows[0]?.lo ?? 0);
+    const hi = Number(range!.rows[0]?.hi ?? 0);
+    let rowsRead = range!.rowsRead;
+    const k = Math.max(0, Math.floor(n));
+    if (!hi || !k) return { rows: [], rowsRead };
+    const at = Array.from({ length: k }, () => lo + Math.floor(random() * (hi - lo + 1)));
+    const res = await this.driver.batch(
+      at.map((r) => ({ sql: `SELECT rid, id, body FROM ${l.docs} WHERE rid >= ? ORDER BY rid LIMIT 1`, params: [r] })),
+    );
+    const seen = new Map<number, StoredRow>();
+    for (const x of res) {
+      rowsRead += x.rowsRead;
+      const row = x.rows[0];
+      if (row) seen.set(Number(row.rid), { rid: Number(row.rid), id: String(row.id), body: String(row.body) });
+    }
+    return { rows: [...seen.values()], rowsRead };
+  }
+
+  /**
+   * Whether documents can be rebuilt from their stored bodies (copying a shard, `reindex()`): true unless
+   * `schema.stored` leaves out a field the index needs (text, filterable, facet, sortable or geo fields).
+   */
+  copyable(): boolean {
+    const s = this.resolved;
+    if (!s.stored) return true;
+    const geo = s.source.geo;
+    const need = [...s.textFields, ...s.filterable, ...s.facets, ...s.sortable, ...(geo ? [geo.lat, geo.lng] : [])];
+    return need.every((f) => s.stored!.includes(f) || s.facets.has(f));
   }
 
   // ---------------------------------------------------------------------------------------------------- search ----
