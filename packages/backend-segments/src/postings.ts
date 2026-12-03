@@ -20,6 +20,15 @@
 import { BLOCK, SUPER, TFN_MAX } from './format.js';
 import { ByteReader, ByteWriter, readU16, readU32 } from './bytes.js';
 
+/**
+ * Dense keyword terms (df ≥ docs / 16 in segments of ≥ 4,096 documents) are stored as a bitmap of the segment's local
+ * doc numbers instead (the dense-container idea of Roaring bitmaps): probing sparse candidates against a list that
+ * covers most of the segment then reads one or two pages instead of one block per candidate. Flagged by this
+ * `maxImpact` value in the dictionary (keyword terms otherwise have 0).
+ */
+export const BITMAP = 0xffff;
+export const useBitmap = (df: number, n: number): boolean => n >= 4096 && df * 16 >= n;
+
 /** Bytes of a skip entry for `nf` scored fields (0 for keyword terms). */
 export const entrySize = (nf: number): number => 10 + nf;
 

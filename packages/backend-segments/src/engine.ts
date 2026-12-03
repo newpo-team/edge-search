@@ -48,6 +48,10 @@ export interface SegPlan {
   /** Phrase exclusions: candidates containing all parts of a group are verified against the stored text. */
   phraseNot: TermCursor[][];
   deletes: DeleteCursor | null;
+  /** Range filters checked on every candidate's row (string bounds, or segments without trie terms). */
+  rowRanges: RowNeeds['ranges'];
+  /** Trie-indexed range filters: candidates in an edge bucket (any part) are checked on their row. */
+  edges: Array<{ r: RowNeeds['ranges'][number]; parts: TermCursor[] }>;
   /** First local doc a hit may come from (cursor resume in doc order), and the last doc ranked (rankWindow). */
   jump: number;
   until: number;
@@ -172,7 +176,9 @@ async function resolveStrings(
   strs: Map<string, Map<number, string>>,
 ): Promise<void> {
   for (const f of fields) {
-    const k = seg.meta.rows.fields.filter((x) => x.kind === 'num').findIndex((x) => x.name === f);
+    const k = seg.meta.rows.fields
+      .filter((x) => x.kind === 'num' && !x.name.startsWith('_'))
+      .findIndex((x) => x.name === f);
     if (k < 0 || !seg.meta.strings.includes(f)) continue;
     let m = strs.get(f);
     if (!m) strs.set(f, (m = new Map()));
@@ -253,7 +259,7 @@ async function runSegment(
   }
   // Skip data of every term in one parallel round trip.
   await Promise.all(
-    [...p.required, ...p.optional, ...p.exclude, ...p.phraseNot.map((g) => ({ parts: g }))].flatMap((c) =>
+    [...p.required, ...p.optional, ...p.exclude, ...p.edges, ...p.phraseNot.map((g) => ({ parts: g }))].flatMap((c) =>
       c.parts.map((t) => t.init()),
     ),
   );
@@ -271,9 +277,10 @@ async function runSegment(
     (a, b) => cost(a) - cost(b),
   );
   const rowFields = new Set<string>();
-  for (const r of needs.ranges) rowFields.add(r.field);
+  for (const r of p.rowRanges) rowFields.add(r.field);
+  for (const e of p.edges) rowFields.add(e.r.field);
   for (const k of needs.sort) if (k.field !== '_distance') rowFields.add(k.field);
-  const needRows = needs.ranges.length > 0 || !!needs.near || needs.sort.length > 0 || needs.facets.length > 0;
+  const needRows = p.rowRanges.length > 0 || !!needs.near || needs.sort.length > 0 || needs.facets.length > 0;
   const strs = new Map<string, Map<number, string>>();
   const zoneRanges = needs.ranges.map((r) => ({ r, z: seg.meta.zones.indexOf(r.field) })).filter((x) => x.z >= 0);
   const sortZone = o.rank === 'sort' && needs.sort[0] ? seg.meta.zones.indexOf(needs.sort[0].field) : -1;
@@ -511,18 +518,30 @@ async function runSegment(
     // ---- rows: range / near filters, sort values, facets ----
     let rows: RowView | null = null;
     const sv: Array<Array<number | string | null> | null> = cd.map(() => null);
-    if (cd.length && needRows) {
+    // Candidates in a trie edge bucket: their value may fall outside the range.
+    const edgeHit: Uint8Array[] = [];
+    for (const e of p.edges) {
+      const hit = new Uint8Array(cd.length);
+      if (cd.length) for (const t of e.parts) await t.probe(cd, hit, null);
+      edgeHit.push(hit);
+    }
+    if (cd.length && (needRows || p.edges.length)) {
       const wantFacets = res.facetCounted < o.window && needs.facets.length > 0 && counting;
-      const needRowNow = needs.ranges.length > 0 || !!needs.near || o.rank === 'sort' || wantFacets;
-      if (needRowNow) {
-        const is = cd.map((d) => seg.iOf(d)).reverse();
-        rows = await seg.rows(is);
+      const allRows = p.rowRanges.length > 0 || !!needs.near || o.rank === 'sort' || wantFacets;
+      const someRows = edgeHit.some((h) => h.some((x) => x));
+      if (allRows || someRows) {
+        const is = (allRows ? cd : cd.filter((_, k) => edgeHit.some((h) => h[k]))).map((d) => seg.iOf(d)).reverse();
+        const fields = [...rowFields, ...(needs.near ? ['_lat', '_lng'] : []), ...(wantFacets ? needs.facets : [])];
+        rows = await seg.rows(is, fields);
         await resolveStrings(seg, rows, is, [...rowFields], strs);
         const f = new Uint8Array(cd.length).fill(1);
         const dist: number[] = cd.map(() => NaN);
         for (let k = 0; k < cd.length; k++) {
           const i = seg.iOf(cd[k]!);
-          for (const r of needs.ranges) if (!inRange(rowValue(seg, rows, i, r.field, strs), r)) f[k] = 0;
+          for (const r of p.rowRanges) if (!inRange(rowValue(seg, rows, i, r.field, strs), r)) f[k] = 0;
+          p.edges.forEach((e, x) => {
+            if (edgeHit[x]![k] && !inRange(rowValue(seg, rows!, i, e.r.field, strs), e.r)) f[k] = 0;
+          });
           if (needs.near && f[k]) {
             const la = rows.num(i, '_lat');
             const ln = rows.num(i, '_lng');

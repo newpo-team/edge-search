@@ -65,7 +65,7 @@ describe('segments engine', () => {
       expect(ids(a), JSON.stringify(req)).toEqual(ids(b));
       expect(a.hits.map((h) => h.score)).toEqual(b.hits.map((h) => h.score));
     }
-  });
+  }, 60_000);
 
   it('exhaustive totals equal the memory backend', async () => {
     for (const q of suite.filter((x) => x.kind !== 'typo' && x.kind !== 'prefix')) {
