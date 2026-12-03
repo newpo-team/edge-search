@@ -7,8 +7,9 @@
  * - `<p>_fts`    — contentless FTS5 table (`contentless_delete=1`): one column per text field holding the analyzer's
  *                  terms (space-joined), plus a `kw` column with hashed keyword tokens used for filters.
  * - `<p>_vocab`, `<p>_vcol` — fts5vocab views of the index (term → document count), for typo checks.
- * - `<p>_terms`  — typo-candidate vocabulary keyed by (first letter, length) and by (second letter, length) for
- *                  first-letter typos, refreshed by `refreshTerms()`.
+ * - `<p>_terms`  — typo-candidate vocabulary (term → document count), refreshed by `refreshTerms()`.
+ * - `<p>_tkeys`  — symmetric-delete keys of those terms (SymSpell): a typo's candidates are the terms sharing a key
+ *                  with it, wherever the typo is.
  * - `<p>_facets` — precomputed facet counts over the whole index, refreshed by `refreshStats()`.
  * - `<p>_meta`   — storage format, schema fingerprint, document count, data version.
  *
@@ -18,7 +19,7 @@ import { hash53, type ResolvedSchema } from '@edge-search/core';
 import type { SqlStatement } from './driver.js';
 
 /** Storage format version (bumped when the table layout changes; see MIGRATIONS in sqlite.ts). */
-export const FORMAT = 2;
+export const FORMAT = 3;
 
 export interface Layout {
   meta: string;
@@ -27,6 +28,7 @@ export interface Layout {
   vocab: string;
   vcol: string;
   terms: string;
+  tkeys: string;
   facets: string;
   /** FTS column per text field (t0 = head). */
   textCols: string[];
@@ -59,6 +61,7 @@ export function layout(name: string, s: ResolvedSchema, indexSortable: boolean |
     vocab: `${name}_vocab`,
     vcol: `${name}_vcol`,
     terms: `${name}_terms`,
+    tkeys: `${name}_tkeys`,
     facets: `${name}_facets`,
     textCols: s.textFields.map((_, i) => `t${i}`),
     sortCols,
@@ -94,9 +97,9 @@ export function createStatements(l: Layout, o: DdlOptions): SqlStatement[] {
     { sql: `CREATE VIRTUAL TABLE IF NOT EXISTS ${l.vocab} USING fts5vocab(${l.fts}, 'row')` },
     { sql: `CREATE VIRTUAL TABLE IF NOT EXISTS ${l.vcol} USING fts5vocab(${l.fts}, 'col')` },
     {
-      sql: `CREATE TABLE IF NOT EXISTS ${l.terms} (lead TEXT NOT NULL, len INTEGER NOT NULL, term TEXT NOT NULL, df INTEGER NOT NULL, lead2 TEXT, PRIMARY KEY (lead, len, term)) WITHOUT ROWID`,
+      sql: `CREATE TABLE IF NOT EXISTS ${l.terms} (lead TEXT NOT NULL, len INTEGER NOT NULL, term TEXT NOT NULL, df INTEGER NOT NULL, PRIMARY KEY (lead, len, term)) WITHOUT ROWID`,
     },
-    termsLead2Index(l),
+    termKeysTable(l),
     {
       sql: `CREATE TABLE IF NOT EXISTS ${l.facets} (field TEXT NOT NULL, value TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (field, value)) WITHOUT ROWID`,
     },
@@ -109,9 +112,14 @@ export function createStatements(l: Layout, o: DdlOptions): SqlStatement[] {
   return out;
 }
 
-/** Second candidate key of the typo vocabulary: (second letter, length), covering (df and the primary key ride along). */
-export function termsLead2Index(l: Layout): SqlStatement {
-  return { sql: `CREATE INDEX IF NOT EXISTS ${l.terms}_lead2 ON ${l.terms} (lead2, len, df)` };
+/**
+ * Symmetric-delete keys of the typo vocabulary: (key, deletions, term), one row per distinct key of a term. A lookup
+ * reads the rows of the query's keys with at most the typo budget's deletions — a few B-tree ranges.
+ */
+export function termKeysTable(l: Layout): SqlStatement {
+  return {
+    sql: `CREATE TABLE IF NOT EXISTS ${l.tkeys} (key TEXT NOT NULL, d INTEGER NOT NULL, term TEXT NOT NULL, PRIMARY KEY (key, d, term)) WITHOUT ROWID`,
+  };
 }
 
 export function indexStatement(l: Layout, field: string): SqlStatement {

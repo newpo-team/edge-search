@@ -11,13 +11,15 @@
  * - **Sorting** by a field is exact: narrow queries sort the window; broad ones walk the field's B-tree index and probe
  *   FTS5 per row until the page is full.
  * - **Typos**: query terms missing from the index (fts5vocab lookup in the same round trip) are corrected against a
- *   vocabulary table (`refreshTerms()`), costing two extra round trips only for those queries.
+ *   vocabulary table with symmetric-delete keys (`refreshTerms()`), costing two extra round trips only for those
+ *   queries.
  *
  * @module
  */
 import {
   annotate,
   bestCorrection,
+  deleteKeys,
   FIRST_LETTER_MIN_LENGTH,
   MAX_COLLAPSE_DEPTH,
   checkCollapse,
@@ -81,7 +83,7 @@ import {
   ftsQuote,
   indexStatement,
   jsonPath,
-  termsLead2Index,
+  termKeysTable,
   kwToken,
   layout,
   type Layout,
@@ -137,8 +139,8 @@ export interface SqliteIndexOptions<D extends Doc = Doc> {
    */
   onSchemaChange?: 'throw' | 'reindex';
   /**
-   * Correct typos in the first letter of a word (≥ 5 letters) when no same-first-letter correction exists — one more
-   * round trip for those queries only. Default true.
+   * Correct typos in the first letter of a word (≥ 5 letters); a same-first-letter correction wins ties on edits.
+   * Default true.
    */
   firstLetterTypos?: boolean;
 }
@@ -176,8 +178,15 @@ interface Expansion {
 
 const MIGRATIONS: Record<number, (l: Layout) => SqlStatement[]> = {
   // 1: initial layout (created by createStatements).
-  // 2: second candidate key on the typo vocabulary (first-letter typos); filled by the next refreshTerms().
-  2: (l) => [{ sql: `ALTER TABLE ${l.terms} ADD COLUMN lead2 TEXT` }, termsLead2Index(l)],
+  // 2: (unreleased) a second-letter key on the typo vocabulary; superseded by 3 (nothing to do on the way to it).
+  // 3: symmetric-delete keys for the typo vocabulary. The vocabulary is emptied so the next refreshTerms() rebuilds it
+  //    with keys; until then corrections scan the live vocabulary, as for an index never refreshed.
+  3: (l) => [
+    { sql: `DROP INDEX IF EXISTS ${l.terms}_lead2` },
+    termKeysTable(l),
+    { sql: `DELETE FROM ${l.terms}` },
+    { sql: `DELETE FROM ${l.meta} WHERE key = 'terms_at'` },
+  ],
 };
 
 export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
@@ -619,44 +628,96 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
   }
 
   /**
-   * Rebuilds the typo-candidate vocabulary from the index (terms in ≥ `minDocs` documents, text columns only).
-   * Incremental: rewrites only terms that appeared, vanished or whose document count moved by more than 25%. Reads
-   * about two rows per distinct term and column; writes rows for changed terms only.
+   * Updates the typo-candidate vocabulary from the index (terms of ≥ 4 letters in ≥ `minDocs` documents, text columns
+   * only) and its symmetric-delete keys, incrementally: terms that appeared get their row and keys (≈ 25 rows for a
+   * word of ≥ 7 letters, 5–16 for shorter ones), terms that went away lose them, and changed document counts are
+   * updated in place. Reads the index vocabulary (one row per distinct term and column) a few times per call.
    */
-  async refreshTerms(minDocs = 2): Promise<{ terms: number; rowsRead: number; rowsWritten: number }> {
+  async refreshTerms(
+    minDocs = 2,
+  ): Promise<{ terms: number; added: number; removed: number; rowsRead: number; rowsWritten: number }> {
     await this.ready();
     const l = this.layout;
-    // One small transaction per leading-character range instead of one statement over the whole vocabulary: each
-    // range is replaced atomically (DELETE + INSERT in one batch) and no single call holds the database for long
-    // (a D1 database serves one query at a time; multi-second statements starve everything else).
+    // One leading-character range at a time instead of one statement over the whole vocabulary: no single call holds
+    // the database for long (a D1 database serves one query at a time; multi-second statements starve everything
+    // else). Each write chunk changes terms and their keys in one transaction, so they never disagree.
     const total = { rowsRead: 0, rowsWritten: 0 };
+    let added = 0;
+    let removed = 0;
+    const add = (r: { rowsRead: number; rowsWritten: number }) => {
+      total.rowsRead += r.rowsRead;
+      total.rowsWritten += r.rowsWritten;
+    };
     for (const [lo, hi] of TERM_RANGES) {
       const where = hi === null ? 'term >= ?' : 'term >= ? AND term < ?';
       const leadWhere = hi === null ? 'lead >= ?' : 'lead >= ? AND lead < ?';
       const bounds = hi === null ? [lo] : [lo, hi];
-      // Incremental: only terms that appeared, disappeared or whose document count moved by more than 25% are
-      // rewritten (df only breaks ties between equally close corrections). Rows written ≈ changed terms, not all.
-      const fresh =
+      const kept =
         `SELECT term, max(doc) AS df FROM ${l.vcol} WHERE ${where} AND col != 'kw' AND length(term) >= 4 ` +
         `GROUP BY term HAVING max(doc) >= ?`;
-      const res = await this.driver.batch([
+      const diff = await this.driver.batch([
         {
-          sql:
-            `DELETE FROM ${l.terms} WHERE ${leadWhere} AND NOT EXISTS (SELECT 1 FROM (${fresh}) n ` +
-            `WHERE n.term = ${l.terms}.term AND n.df * 4 >= ${l.terms}.df * 3 AND n.df * 4 <= ${l.terms}.df * 5 ` +
-            `AND ${l.terms}.lead2 IS NOT NULL)`,
-          params: [...bounds, ...bounds, minDocs],
-        },
-        {
-          sql:
-            `INSERT OR IGNORE INTO ${l.terms} (lead, len, term, df, lead2) ` +
-            `SELECT substr(term, 1, 1), length(term), term, df, substr(term, 2, 1) FROM (${fresh})`,
+          sql: `SELECT v.term, v.df FROM (${kept}) v WHERE NOT EXISTS (SELECT 1 FROM ${l.terms} t WHERE t.lead = substr(v.term, 1, 1) AND t.len = length(v.term) AND t.term = v.term)`,
           params: [...bounds, minDocs],
         },
+        {
+          sql: `SELECT term FROM ${l.terms} WHERE ${leadWhere} AND term NOT IN (SELECT term FROM (${kept}))`,
+          params: [...bounds, ...bounds, minDocs],
+        },
       ]);
-      const r = sumRows(res);
-      total.rowsRead += r.rowsRead;
-      total.rowsWritten += r.rowsWritten;
+      add(sumRows(diff));
+      const fresh = diff[0]!.rows.map((r) => ({ term: String(r.term), df: Number(r.df) }));
+      const gone = diff[1]!.rows.map((r) => String(r.term));
+      added += fresh.length;
+      removed += gone.length;
+      for (let i = 0; i < gone.length; i += TERMS_PER_CHUNK) {
+        const part = gone.slice(i, i + TERMS_PER_CHUNK);
+        add(
+          sumRows(
+            await this.driver.batch([
+              {
+                sql: `DELETE FROM ${l.tkeys} WHERE (key, d, term) IN (SELECT value ->> 0, value ->> 1, value ->> 2 FROM json_each(?))`,
+                params: [JSON.stringify(part.flatMap(termKeyRows))],
+              },
+              {
+                sql: `DELETE FROM ${l.terms} WHERE (lead, len, term) IN (SELECT substr(value, 1, 1), length(value), value FROM json_each(?))`,
+                params: [JSON.stringify(part)],
+              },
+            ]),
+          ),
+        );
+      }
+      for (let i = 0; i < fresh.length; i += TERMS_PER_CHUNK) {
+        const part = fresh.slice(i, i + TERMS_PER_CHUNK);
+        add(
+          sumRows(
+            await this.driver.batch([
+              {
+                sql: `INSERT OR IGNORE INTO ${l.tkeys} (key, d, term) SELECT value ->> 0, value ->> 1, value ->> 2 FROM json_each(?)`,
+                params: [JSON.stringify(part.flatMap((t) => termKeyRows(t.term)))],
+              },
+              {
+                sql: `INSERT OR IGNORE INTO ${l.terms} (lead, len, term, df) SELECT substr(value ->> 0, 1, 1), length(value ->> 0), value ->> 0, value ->> 1 FROM json_each(?)`,
+                params: [JSON.stringify(part.map((t) => [t.term, t.df]))],
+              },
+            ]),
+          ),
+        );
+      }
+      // Document counts only break ties between equally close corrections: a row is rewritten only when its count
+      // moved by more than 25%, so a growing index does not rewrite every frequent term on every refresh.
+      add(
+        sumRows(
+          await this.driver.batch([
+            {
+              sql:
+                `UPDATE ${l.terms} SET df = v.df FROM (${kept}) v WHERE ${l.terms}.lead = substr(v.term, 1, 1) AND ${l.terms}.len = length(v.term) ` +
+                `AND ${l.terms}.term = v.term AND (v.df * 4 < ${l.terms}.df * 3 OR v.df * 4 > ${l.terms}.df * 5)`,
+              params: [...bounds, minDocs],
+            },
+          ]),
+        ),
+      );
     }
     const res = await this.driver.batch([
       { sql: `SELECT count(*) AS n FROM ${l.terms}` },
@@ -668,6 +729,8 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
     const r = sumRows(res);
     return {
       terms: Number(res[0]!.rows[0]?.n ?? 0),
+      added,
+      removed,
       rowsRead: total.rowsRead + r.rowsRead,
       rowsWritten: total.rowsWritten + r.rowsWritten,
     };
@@ -948,80 +1011,59 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
     return { sql: parts.join(' UNION ALL '), params };
   }
 
-  /** Finds corrections for missing terms (vocabulary table, or the live index when it was never refreshed). */
+  /**
+   * Finds corrections for missing terms: the vocabulary terms sharing a symmetric-delete key with the typed word (one
+   * statement per word, a few B-tree ranges), or — on an index never refreshed — a bounded scan of the live vocabulary.
+   */
   private async corrections(
     missing: Array<{ term: string }>,
     run: (s: SqlStatement[]) => Promise<SqlResult[]>,
   ): Promise<Map<string, string>> {
     const l = this.layout;
+    const firstLetter = this.opts.firstLetterTypos;
     const stmts: SqlStatement[] = [{ sql: `SELECT value FROM ${l.meta} WHERE key = 'terms_at'` }];
     for (const m of missing) {
       const b = typoBudget(m.term.length);
-      const lead = String.fromCodePoint(m.term.codePointAt(0)!);
       stmts.push({
-        sql: `SELECT term, df FROM ${l.terms} WHERE lead = ? AND len BETWEEN ? AND ?`,
-        params: [lead, m.term.length - b, m.term.length + b],
+        sql:
+          `SELECT term, df FROM ${l.terms} WHERE (lead, len, term) IN (SELECT DISTINCT substr(term, 1, 1), length(term), term FROM ${l.tkeys} ` +
+          `WHERE key IN (SELECT value FROM json_each(?)) AND d <= ? AND length(term) BETWEEN ? AND ?)`,
+        params: [JSON.stringify([...deleteKeys(m.term, b).keys()]), b, m.term.length - b, m.term.length + b],
       });
     }
-    let res = await run(stmts);
-    const refreshed = res[0]!.rows.length > 0;
-    if (!refreshed) {
-      // Never refreshed: scan the live vocabulary for terms with the same first letter (bounded).
-      res = [
-        res[0]!,
-        ...(await run(
-          missing.map((m) => {
-            const lead = String.fromCodePoint(m.term.codePointAt(0)!);
-            const b = typoBudget(m.term.length);
-            return {
-              sql: `SELECT term, max(doc) AS df FROM (SELECT term, doc FROM ${l.vcol} WHERE term >= ? AND term < ? AND col != 'kw' LIMIT 20000) WHERE length(term) BETWEEN ? AND ? GROUP BY term`,
-              params: [lead, lead + '￿', m.term.length - b, m.term.length + b],
-            };
-          }),
-        )),
-      ];
-    }
+    const res = await run(stmts);
     const out = new Map<string, string>();
+    if (res[0]!.rows.length) {
+      missing.forEach((m, i) => {
+        const cands = res[i + 1]!.rows.map((r) => ({ term: String(r.term), df: Number(r.df) }));
+        const best = bestCorrection(m.term, cands, { firstLetter });
+        if (best) out.set(m.term, best.term);
+      });
+      return out;
+    }
+    // Never refreshed: scan the live vocabulary (fts5vocab, ordered by term) for terms with the same first letter; for
+    // words nothing corrects that way, one more scan for an inserted or swapped first letter (terms starting with
+    // the typed second letter). A substituted or dropped first letter needs the refreshed keys.
+    const scan = (from: string, len: number): SqlStatement => {
+      const b = typoBudget(len);
+      return {
+        sql: `SELECT term, max(doc) AS df FROM (SELECT term, doc FROM ${l.vcol} WHERE term >= ? AND term < ? AND col != 'kw' LIMIT 20000) WHERE length(term) BETWEEN ? AND ? GROUP BY term`,
+        params: [from, from + '\uffff', len - b, len + b],
+      };
+    };
+    const rows = (r: SqlResult) => r.rows.map((x) => ({ term: String(x.term), df: Number(x.df) }));
+    const same = await run(missing.map((m) => scan(String.fromCodePoint(m.term.codePointAt(0)!), m.term.length)));
     missing.forEach((m, i) => {
-      const cands = res[i + 1]!.rows.map((r) => ({ term: String(r.term), df: Number(r.df) }));
-      const best = bestCorrection(m.term, cands);
+      const best = bestCorrection(m.term, rows(same[i]!));
       if (best) out.set(m.term, best.term);
     });
-    // A typo in the first letter: only for words nothing with the same first letter corrects (one more round trip,
-    // only for those queries). Candidates come from the second key (second letter = typed second letter for a
-    // substitution, = typed first letter for a deletion) and from the first-letter key at the typed second letter
-    // (insertion, swap). Without refreshTerms() only the latter is possible (fts5vocab is ordered by term).
-    const cross = this.opts.firstLetterTypos
+    const cross = firstLetter
       ? missing.filter((m) => !out.has(m.term) && [...m.term].length >= FIRST_LETTER_MIN_LENGTH)
       : [];
     if (cross.length) {
-      const per = refreshed ? 2 : 1;
-      const stmts2: SqlStatement[] = [];
-      for (const m of cross) {
-        const [t0, t1] = [...m.term] as [string, string];
-        const b = typoBudget(m.term.length);
-        const lens = [m.term.length - b, m.term.length + b];
-        if (refreshed) {
-          stmts2.push({
-            sql: `SELECT term, df FROM ${l.terms} WHERE lead = ? AND len BETWEEN ? AND ? LIMIT ${CROSS_CAP}`,
-            params: [t1, ...lens],
-          });
-          stmts2.push({
-            sql: `SELECT term, df FROM ${l.terms} WHERE lead2 IN (?, ?) AND len BETWEEN ? AND ? LIMIT ${CROSS_CAP}`,
-            params: [t1, t0, ...lens],
-          });
-        } else
-          stmts2.push({
-            sql: `SELECT term, max(doc) AS df FROM (SELECT term, doc FROM ${l.vcol} WHERE term >= ? AND term < ? AND col != 'kw' LIMIT 20000) WHERE length(term) BETWEEN ? AND ? GROUP BY term`,
-            params: [t1, t1 + '\uffff', ...lens],
-          });
-      }
-      const res2 = await run(stmts2);
+      const res2 = await run(cross.map((m) => scan([...m.term][1]!, m.term.length)));
       cross.forEach((m, i) => {
-        const cands = res2
-          .slice(i * per, i * per + per)
-          .flatMap((r) => r.rows.map((x) => ({ term: String(x.term), df: Number(x.df) })));
-        const best = bestCorrection(m.term, cands, { firstLetter: true });
+        const best = bestCorrection(m.term, rows(res2[i]!), { firstLetter });
         if (best) out.set(m.term, best.term);
       });
     }
@@ -1707,8 +1749,13 @@ function groupExpr(field: string): string {
   return `CASE WHEN json_type(d.body, ${p}) = 'array' THEN ${scalar(p0)} ELSE ${scalar(p)} END`;
 }
 
-/** Safety bound on first-letter typo candidates per statement (rows read), like the live-vocabulary scan's. */
-const CROSS_CAP = 20_000;
+/** Vocabulary terms per refreshTerms() write (≈ 25 key rows each: one bound JSON value of ≈ 0.5 MB). */
+const TERMS_PER_CHUNK = 1000;
+
+/** Rows of a term in the delete-key table: [key, deletions, term]. Words of ≤ 5 letters need keys up to 1 deletion. */
+function termKeyRows(term: string): Array<[string, number, string]> {
+  return [...deleteKeys(term, [...term].length <= 5 ? 1 : 2)].map(([k, d]) => [k, d, term]);
+}
 
 /** A JSON string array stored in `_meta`, or [] (missing / malformed). */
 function parseList(v: unknown): string[] {
