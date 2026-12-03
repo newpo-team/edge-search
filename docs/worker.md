@@ -59,6 +59,12 @@ on a write, 404 unknown index/route, 409 schema mismatch, 413 too large, 502 sto
 | `POST /v1/indexes/:name/ingest`           | admin         | `{"prefix": "staging/"}` or `{"keys": [...]}`                                                                                                                                             |
 | `POST /v1/indexes/:name/export`           | admin         | `{"prefix"?: "backups/jobs/2026-11-18"}`                                                                                                                                                  |
 | `POST /v1/indexes/:name/snapshot`         | admin         | memory indexes: rebuild from `source`, bump the version                                                                                                                                   |
+| `POST /v1/indexes/:name/vectors?space=s`  | admin         | hybrid: NDJSON `{"id", "values"}` lines (streamed), vectors computed elsewhere                                                                                                            |
+| `POST /v1/indexes/:name/vectors/backfill` | admin         | hybrid: `{"cursor"?, "maxDocs"?, "pageSize"?, "spaces"?}` → `{docs, vectors, next}`; 202 + background with a queue                                                                        |
+| `GET /v1/indexes/:name/vectors/status`    | admin         | hybrid: Vectorize `describe()` per space                                                                                                                                                  |
+
+Hybrid indexes also take `hybrid=keyword|vector|hybrid, weights=keyword:1,text:2, k, explain=1` on GET searches and
+a `hybrid` object in POST bodies.
 
 Auth: `Authorization: Bearer <key>`. Keys are compared in constant time (SHA-256 digests). CORS for browser search
 is opt-in via `corsOrigins`.
@@ -82,9 +88,37 @@ await env.SEARCH.remove('jobs', ['id-1']);
 await env.SEARCH.get('jobs', ['id-2']);
 await env.SEARCH.count('jobs');
 await env.SEARCH.stats('jobs');
+// hybrid indexes
+await env.SEARCH.search('clips', { q, filters: { ownerId }, hybrid: { weights: { text: 2 } } });
+await env.SEARCH.setVectors('clips', 'frames', [{ id, values }]);
+await env.SEARCH.backfillVectors('clips', { cursor, maxDocs: 1000 }); // → { docs, vectors, next }
+await env.SEARCH.vectorStatus('clips');
 ```
 
 Service bindings are private to your account, so RPC calls need no API key.
+
+## Hybrid indexes
+
+Any index can add vector search with a `hybrid` block (see [hybrid.md](hybrid.md)): Vectorize bindings per space,
+a Workers AI binding for spaces that embed text, the tenant field and the fields mirrored to Vectorize metadata.
+
+```jsonc
+"vectorize": [{ "binding": "CLIPS_TEXT", "index_name": "clips-text" }],
+"ai": { "binding": "AI" },
+"vars": { "SEARCH_CONFIG": { "indexes": { "clips": {
+  "backend": "d1", "d1": ["DB"], "schema": { … },
+  "hybrid": {
+    "spaces": [{ "name": "text", "vectorize": "CLIPS_TEXT", "ai": "AI", "model": "@cf/baai/bge-base-en-v1.5" }],
+    "tenant": { "field": "ownerId" },
+    "metadata": { "videoId": "string", "duration": "number" },
+    "fusion": { "candidates": 50, "fallbackWeight": 0.25 }
+  }
+} } } }
+```
+
+Writes (`POST /documents`, R2 ingestion, RPC `upsert` / `remove`) keep both sides in step. For an index that already
+has documents, `POST /v1/indexes/clips/vectors/backfill` embeds them: without a queue it processes one chunk and
+returns `next` (call again with `{"cursor": next}`); with a queue it runs in the background, one chunk per message.
 
 ## Bulk ingestion through R2
 

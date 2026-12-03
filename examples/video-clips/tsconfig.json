@@ -1,0 +1,13 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "types": ["@cloudflare/workers-types"],
+    "paths": {
+      "@edge-search/core": ["../../packages/core/src/index.ts"],
+      "@edge-search/hybrid": ["../../packages/hybrid/src/index.ts"],
+      "@edge-search/sqlite": ["../../packages/backend-sqlite/src/index.ts"]
+    }
+  },
+  "include": ["src"]
+}
