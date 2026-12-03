@@ -10,6 +10,7 @@ export {
   createAnalyzer,
   DEFAULT_STOP_WORDS,
   normalize,
+  porterStem,
   stem,
   textOf,
   tokenize,
