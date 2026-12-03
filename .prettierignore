@@ -7,3 +7,5 @@ bench/data
 bench/results/raw
 DESIGN.md
 bench/results
+bench/segments/.dist
+bench/.local
