@@ -15,14 +15,23 @@
  */
 import { BlobWriter, blobStream, readLines, type BlobStore, type Doc } from '@edge-search/core';
 import type { OpenedIndex } from './open.js';
+import type { BackfillOptions } from './vectors.js';
 
 export interface IngestMessage {
   index: string;
   key: string;
 }
 
+/** A vector backfill step (hybrid indexes): the consumer processes one chunk and enqueues the next cursor. */
+export interface BackfillMessage {
+  index: string;
+  backfill: BackfillOptions;
+}
+
+export type QueueMessage = IngestMessage | BackfillMessage;
+
 export interface QueueLike {
-  sendBatch(messages: Array<{ body: IngestMessage }>): Promise<unknown>;
+  sendBatch(messages: Array<{ body: QueueMessage }>): Promise<unknown>;
 }
 
 /** Lists ingestable objects under a prefix (or the given keys). */

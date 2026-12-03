@@ -119,6 +119,9 @@ importers:
       '@edge-search/core':
         specifier: workspace:^
         version: link:../core
+      '@edge-search/hybrid':
+        specifier: workspace:^
+        version: link:../hybrid
       '@edge-search/memory':
         specifier: workspace:^
         version: link:../backend-memory

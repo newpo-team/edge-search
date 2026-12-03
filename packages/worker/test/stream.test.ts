@@ -42,6 +42,7 @@ function fakeIndex(docs: number, size: number): OpenedIndex & { upserts: number[
     } as unknown as OpenedIndex['index'],
     stats: async () => ({}),
     maintain: async () => ({}),
+    exportPage: async () => ({ docs: [], next: null }),
     async *exportPages() {
       for (let i = 0; i < docs; i += 500)
         yield {

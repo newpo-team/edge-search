@@ -4,10 +4,11 @@
  * @module
  */
 import { readNdjsonObject, SearchError, type BlobStore, type Doc, type SearchIndex } from '@edge-search/core';
+import { HybridIndex, workersAiEmbedder, type AiLike, type VectorStore } from '@edge-search/hybrid';
 import { openMemoryIndex } from '@edge-search/memory';
 import { ShardedIndex, type Shard } from '@edge-search/sharded';
 import { d1Driver, SqliteIndex, type D1Like } from '@edge-search/sqlite';
-import type { IndexConfig, MemoryIndexConfig, SearchWorkerEnv } from './config.js';
+import type { HybridConfig, IndexConfig, MemoryIndexConfig, SearchWorkerEnv } from './config.js';
 import type { SearchShard, ShardSpec } from './shard.js';
 
 /** An index plus the admin operations the HTTP API and cron need, whatever the backend. */
@@ -20,6 +21,10 @@ export interface OpenedIndex {
   maintain(what: { terms?: boolean; facets?: boolean }): Promise<unknown>;
   /** Streams every stored document, shard by shard. */
   exportPages(): AsyncGenerator<{ shard: number; docs: Doc[] }>;
+  /** One page of stored documents of one shard after position `after` (resumable scans: vector backfill). */
+  exportPage(shard: number, after: number, limit: number): Promise<{ docs: Doc[]; next: number | null }>;
+  /** The hybrid wrapper (same object as `index`) when the index config has `hybrid`. */
+  hybrid?: HybridIndex<Doc>;
 }
 
 interface DONamespaceLike {
@@ -56,7 +61,44 @@ export async function openConfigured(env: SearchWorkerEnv, name: string, config:
 }
 
 async function build(env: SearchWorkerEnv, name: string, config: IndexConfig): Promise<OpenedIndex> {
+  const opened = await buildKeyword(env, name, config);
+  if (!config.hybrid) return opened;
+  const hybrid = hybridIndex(env, opened.index, config.hybrid);
+  return { ...opened, index: hybrid, hybrid };
+}
+
+/** Wraps a keyword index with the configured vector spaces (Vectorize + Workers AI bindings). */
+export function hybridIndex(env: SearchWorkerEnv, keyword: SearchIndex<Doc>, h: HybridConfig): HybridIndex<Doc> {
+  return new HybridIndex<Doc>({
+    keyword,
+    spaces: h.spaces.map((s) => ({
+      name: s.name,
+      store: binding<VectorStore>(env, s.vectorize, 'Vectorize'),
+      embedder: s.ai
+        ? workersAiEmbedder(binding<AiLike>(env, s.ai, 'Workers AI'), {
+            model: s.model,
+            dimensions: s.dimensions,
+            queryPrefix: s.queryPrefix,
+            documentPrefix: s.documentPrefix,
+          })
+        : undefined,
+      embed: s.embed,
+      vectorField: s.vectorField,
+      dimensions: s.dimensions,
+      weight: s.weight,
+      minScore: s.minScore,
+      onMissing: s.onMissing,
+    })),
+    tenant: h.tenant,
+    metadata: h.metadata,
+    fusion: h.fusion,
+    defaultMode: h.defaultMode,
+  });
+}
+
+async function buildKeyword(env: SearchWorkerEnv, name: string, config: IndexConfig): Promise<OpenedIndex> {
   if (config.backend === 'd1') {
+    const dbs = config.d1.map((b) => binding<D1Like>(env, b, 'D1'));
     const shards = config.d1.map((b) => {
       let db = binding<D1Like & { withSession?: (c: string) => D1Like }>(env, b, 'D1');
       if (config.readReplicas && db.withSession) db = db.withSession('first-unconstrained') as typeof db;
@@ -91,6 +133,22 @@ async function build(env: SearchWorkerEnv, name: string, config: IndexConfig): P
       async *exportPages() {
         for (let i = 0; i < shards.length; i++)
           for await (const docs of shards[i]!.export(1000)) yield { shard: i, docs };
+      },
+      async exportPage(shard, after, limit) {
+        const s = shards[shard];
+        if (!s) return { docs: [], next: null };
+        await s.ready();
+        const [r] = await dbs[shard]!.batch([
+          dbs[shard]!.prepare(`SELECT rid, body FROM ${s.layout.docs} WHERE rid > ? ORDER BY rid LIMIT ?`).bind(
+            after,
+            limit,
+          ),
+        ]);
+        const rows = r?.results ?? [];
+        return {
+          docs: rows.map((x) => JSON.parse(String(x.body)) as Doc),
+          next: rows.length === limit ? Number(rows.at(-1)!.rid) : null,
+        };
       },
     };
   }
@@ -139,6 +197,8 @@ async function build(env: SearchWorkerEnv, name: string, config: IndexConfig): P
           }
         }
       },
+      exportPage: (shard, after, limit) =>
+        stubs[shard] ? stubs[shard]!.exportPage(spec, after, limit) : Promise.resolve({ docs: [], next: null }),
     };
   }
 
@@ -170,6 +230,10 @@ async function openMemory(env: SearchWorkerEnv, name: string, config: MemoryInde
     },
     async *exportPages() {
       for await (const docs of index.export(1000)) yield { shard: 0, docs };
+    },
+    async exportPage(shard, after, limit) {
+      const docs = shard === 0 ? index.toSnapshot().docs.slice(after, after + limit) : [];
+      return { docs, next: docs.length === limit ? after + limit : null };
     },
   };
 }

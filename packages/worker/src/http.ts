@@ -13,6 +13,9 @@
  *   POST /v1/indexes/:name/export        {prefix?}          backup to R2 NDJSON.gz        (admin key)
  *   POST /v1/indexes/:name/maintenance   {terms?, facets?}  refresh typo vocab / facets   (admin key)
  *   POST /v1/indexes/:name/snapshot                         rebuild a memory snapshot     (admin key)
+ *   POST /v1/indexes/:name/vectors?space=…  NDJSON {id, values}  write supplied vectors   (admin key, hybrid)
+ *   POST /v1/indexes/:name/vectors/backfill {cursor?, maxDocs?, spaces?}  embed stored docs (admin key, hybrid)
+ *   GET  /v1/indexes/:name/vectors/status                   Vectorize describe() per space (admin key, hybrid)
  *
  * Auth: `Authorization: Bearer <key>`. Keys come from the SEARCH_ADMIN_KEYS / SEARCH_KEYS secrets (comma-separated).
  * Errors: `{"error": {"code", "message"}}` with a 4xx / 5xx status.
@@ -29,9 +32,11 @@ import {
   type SearchRequest,
   type SortKey,
 } from '@edge-search/core';
+import type { HybridSearchRequest } from '@edge-search/hybrid';
 import type { SearchWorkerConfig, SearchWorkerEnv } from './config.js';
 import { enqueue, exportIndex, ingestObject, listObjects, type QueueLike } from './ingest.js';
 import { currentKey, forget, openConfigured } from './open.js';
+import { backfillChunk, writeVectorStream, type BackfillOptions } from './vectors.js';
 
 type Role = 'admin' | 'search' | null;
 
@@ -189,6 +194,28 @@ async function route(
     const o = await body<{ prefix?: string }>(req, maxBody(config)).catch(() => ({}) as { prefix?: string });
     return json(await exportIndex(bucketOf(env, config), await open(), o));
   }
+  if (rest.startsWith('/vectors')) {
+    if (!ixConfig.hybrid) throw new HttpError(400, 'not_hybrid', `index ${name} has no hybrid configuration`);
+    if (rest === '/vectors' && req.method === 'POST') {
+      const space = url.searchParams.get('space');
+      if (!space) throw new HttpError(400, 'invalid_request', 'pass ?space=<vector space>');
+      const stream = limitedBody(req, maxBody(config)); // streamed in batches, never buffered whole
+      if (!stream) throw new HttpError(400, 'invalid_request', 'body must be NDJSON {"id", "values"} lines');
+      return json(await writeVectorStream(await open(), space, stream));
+    }
+    if (rest === '/vectors/backfill' && req.method === 'POST') {
+      const o = await body<BackfillOptions>(req, maxBody(config)).catch(() => ({}) as BackfillOptions);
+      const queue = config.queue ? (env[config.queue] as QueueLike | undefined) : undefined;
+      if (queue) {
+        await queue.sendBatch([
+          { body: { index: name, backfill: { ...o, cursor: o.cursor ?? { shard: 0, after: 0 } } } },
+        ]);
+        return json({ queued: true }, 202);
+      }
+      return json(await backfillChunk(await open(), o));
+    }
+    if (rest === '/vectors/status' && req.method === 'GET') return json(await (await open()).hybrid!.vectorStatus());
+  }
   if (rest === '/snapshot' && req.method === 'POST') {
     if (ixConfig.backend !== 'memory')
       throw new HttpError(400, 'invalid_request', 'only memory indexes have snapshots');
@@ -313,8 +340,8 @@ async function documents(req: Request, max: number): Promise<Doc[]> {
 }
 
 /** `?q=…&limit=20&page=2&sort=salary:desc,posted&facets=state,company&filters={"state":"CA"}&fuzzy=0` */
-export function searchFromQuery(p: URLSearchParams): SearchRequest {
-  const r: SearchRequest = {};
+export function searchFromQuery(p: URLSearchParams): HybridSearchRequest {
+  const r: HybridSearchRequest = {};
   const num = (k: string) => (p.has(k) ? Number(p.get(k)) : undefined);
   const bool = (k: string) => (p.has(k) ? !['0', 'false', 'no'].includes(p.get(k)!.toLowerCase()) : undefined);
   const list = (k: string) =>
@@ -359,5 +386,26 @@ export function searchFromQuery(p: URLSearchParams): SearchRequest {
     r.near = { lat: lat!, lng: lng!, radiusKm: radiusKm! };
   }
   if (p.has('boost') && ['0', 'false', 'no'].includes(p.get('boost')!.toLowerCase())) r.boost = false;
+  // Hybrid indexes: hybrid=keyword|vector|hybrid (0 = keyword), weights=keyword:1,text:2, k=60, explain=1
+  if (p.has('hybrid') || p.has('weights') || p.has('explain') || p.has('k')) {
+    const mode = (p.get('hybrid') ?? 'hybrid').toLowerCase();
+    if (['0', 'false', 'no', 'keyword'].includes(mode)) r.hybrid = false;
+    else {
+      if (mode !== 'hybrid' && mode !== 'vector')
+        throw new HttpError(400, 'invalid_request', 'hybrid must be keyword, vector or hybrid');
+      const h: NonNullable<Exclude<HybridSearchRequest['hybrid'], false>> = { mode };
+      const weights = list('weights');
+      if (weights)
+        h.weights = Object.fromEntries(
+          weights.map((w) => {
+            const [n, v] = w.split(':');
+            return [n!, Number(v)];
+          }),
+        );
+      if (p.has('k')) h.k = num('k');
+      if (bool('explain')) h.explain = true;
+      r.hybrid = h;
+    }
+  }
   return r;
 }

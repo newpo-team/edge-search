@@ -8,7 +8,8 @@
       "@edge-search/core": ["../core/dist/index.d.ts"],
       "@edge-search/memory": ["../backend-memory/dist/index.d.ts"],
       "@edge-search/sqlite": ["../backend-sqlite/dist/index.d.ts"],
-      "@edge-search/sharded": ["../backend-sharded/dist/index.d.ts"]
+      "@edge-search/sharded": ["../backend-sharded/dist/index.d.ts"],
+      "@edge-search/hybrid": ["../hybrid/dist/index.d.ts"]
     }
   },
   "include": ["src"]

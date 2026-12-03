@@ -13,6 +13,7 @@ export default defineConfig({
       '@edge-search/memory': src('../backend-memory/src/index.ts'),
       '@edge-search/sqlite': src('../backend-sqlite/src/index.ts'),
       '@edge-search/sharded': src('../backend-sharded/src/index.ts'),
+      '@edge-search/hybrid': src('../hybrid/src/index.ts'),
     },
   },
   test: { include: ['test/**/*.test.ts'], testTimeout: 120_000 },

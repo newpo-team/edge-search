@@ -7,6 +7,7 @@
       "@edge-search/core": ["../../packages/core/src/index.ts"],
       "@edge-search/memory": ["../../packages/backend-memory/src/index.ts"],
       "@edge-search/sqlite": ["../../packages/backend-sqlite/src/index.ts"],
+      "@edge-search/hybrid": ["../../packages/hybrid/src/index.ts"],
       "@edge-search/sharded": ["../../packages/backend-sharded/src/index.ts"],
       "@edge-search/worker": ["../../packages/worker/src/index.ts"]
     }

@@ -16,6 +16,41 @@ export interface SqliteTuning {
   onSchemaChange?: 'throw' | 'reindex';
 }
 
+/** One vector space of a hybrid index (see `@edge-search/hybrid`). */
+export interface HybridSpaceConfig {
+  /** Space name (`[a-z][a-z0-9_]*`): used in weights, supplied query vectors and `POST /vectors`. */
+  name: string;
+  /** Vectorize binding name. */
+  vectorize: string;
+  /** Workers AI binding name: embed document text on write and the query on search. Omit for supplied vectors only. */
+  ai?: string;
+  /** Workers AI model (default `@cf/baai/bge-base-en-v1.5`). */
+  model?: string;
+  /** Dimensions (required without `ai`, or for models the library doesn't know). */
+  dimensions?: number;
+  /** Fields to embed (default: the schema's text fields). */
+  embed?: string[];
+  /** Document field carrying a vector you computed (never stored in the keyword index). */
+  vectorField?: string;
+  weight?: number;
+  minScore?: number;
+  onMissing?: 'keep' | 'delete';
+  /** Override the model's instruction prefixes. */
+  queryPrefix?: string;
+  documentPrefix?: string;
+}
+
+/** Hybrid (keyword + vector) search on top of the index's keyword backend. */
+export interface HybridConfig {
+  spaces: HybridSpaceConfig[];
+  /** Scope searches to one tenant: every search must filter this field to one value. */
+  tenant?: { field: string; mode?: 'filter' | 'namespace' };
+  /** Filterable / sortable fields mirrored to Vectorize metadata (each needs a metadata index). */
+  metadata?: Record<string, 'string' | 'number' | 'boolean'>;
+  fusion?: { k?: number; keywordWeight?: number; candidates?: number };
+  defaultMode?: 'hybrid' | 'keyword' | 'vector';
+}
+
 interface BaseIndexConfig {
   schema: SearchSchema;
   /** Allow searches without an API key (default false). Writes always need an admin key. */
@@ -24,6 +59,8 @@ interface BaseIndexConfig {
   cacheTtl?: number;
   /** Per-shard search timeout in ms (sharded layouts; default 5,000). */
   timeoutMs?: number;
+  /** Add vector search (Cloudflare Vectorize + Workers AI) and fuse it with the keyword results. */
+  hybrid?: HybridConfig;
 }
 
 /** One D1 database (`d1: ['DB']`) or several D1 shards (`d1: ['SHARD_0', 'SHARD_1', …]`). */
@@ -104,6 +141,13 @@ export function checkConfig(c: SearchWorkerConfig): SearchWorkerConfig {
     if (ix.backend === 'memory' && (!ix.bucket || typeof ix.source !== 'string'))
       throw new Error(`index ${name}: memory needs bucket and source`);
     if (!['d1', 'durable-object', 'memory'].includes(ix.backend)) throw new Error(`index ${name}: unknown backend`);
+    if (ix.hybrid) {
+      if (!Array.isArray(ix.hybrid.spaces) || !ix.hybrid.spaces.length)
+        throw new Error(`index ${name}: hybrid needs at least one space`);
+      for (const s of ix.hybrid.spaces)
+        if (!s.name || !s.vectorize || (!s.ai && !s.vectorField))
+          throw new Error(`index ${name}: hybrid space needs name, vectorize and ai or vectorField`);
+    }
   }
   return c;
 }
