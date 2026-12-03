@@ -259,6 +259,13 @@ export interface ShardStatus {
   timedOut?: boolean;
   /** The first attempt failed fast and the shard was asked again (see `ok` for the outcome). */
   retried?: boolean;
+  /** From the shard's own `meta`, when it reports them (sqlite shards do): cost and plan of its part of the search. */
+  rowsRead?: number;
+  statements?: number;
+  roundTrips?: number;
+  sortExact?: boolean;
+  rankWindowed?: boolean;
+  fallback?: boolean;
 }
 
 export interface SearchResponse<D extends Doc = Doc> {

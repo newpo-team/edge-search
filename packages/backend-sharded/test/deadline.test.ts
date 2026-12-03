@@ -64,6 +64,12 @@ describe('sharded deadline', () => {
     const r = await ix.search({ q: 'nurse', limit: 10 });
     expect(r.partial).toBeUndefined();
     expect(r.meta?.shards?.[0]).toMatchObject({ ok: true, retried: true });
+    // per-shard cost and timing from the shards' own meta
+    for (const st of r.meta!.shards!) {
+      expect(st.took).toBeGreaterThanOrEqual(0);
+      expect(st.rowsRead).toBeGreaterThan(0);
+      expect(st.roundTrips).toBeGreaterThan(0);
+    }
   });
 
   it('does not retry past the deadline, and throws only when strict or when every shard failed', async () => {

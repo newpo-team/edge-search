@@ -94,6 +94,8 @@ All packages share one version.
   `meta.shards[i]` says `timedOut` / `retried`; a search in which every shard failed throws `backend_error` instead
   of returning an empty `partial` response. A slow shard on a cursor page already gave partial results (regression
   test added); the shard resumes from its own cursor on the next page.
+- sharded: `meta.shards[i]` also carries the shard's `rowsRead`, `statements`, `roundTrips` and plan flags
+  (`sortExact`, `rankWindowed`, `fallback`) next to its time (`took`).
 - **Streaming I/O everywhere in Workers** (128 MB isolates): no path reads or writes a whole object or body into
   memory any more. See the [memory budget](docs/architecture.md#memory-budget).
   - Memory snapshots use **format v3**, gzipped NDJSON streamed both ways (header, one line per document, posting

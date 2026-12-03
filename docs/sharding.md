@@ -30,6 +30,10 @@ Each search goes to every shard in parallel:
   point, so the next page picks it up where it stopped (its hits may then sort before the previous page's last hit,
   but none is lost). Validation errors are thrown before any shard is called.
 
+`meta.shards[i]` reports each shard's time (`took`, ms) and, for sqlite shards, its `rowsRead`, `statements`,
+`roundTrips` and plan flags (`sortExact`, `rankWindowed`, `fallback`), so a slow or expensive shard is visible from
+the response.
+
 Latency is the slowest shard's; cost is the sum over shards (rows read scale with N for the per-shard window and
 page).
 

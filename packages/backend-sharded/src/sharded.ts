@@ -219,7 +219,13 @@ export class ShardedIndex<D extends Doc = Doc> implements SearchIndex<D> {
         for (;;) {
           try {
             const r = await withTimeout(s.search(sub), deadline - now(), `shard ${i}`);
-            statuses[i] = { shard: i, ok: true, took: ms(now() - st), ...(retried ? { retried } : {}) };
+            statuses[i] = {
+              shard: i,
+              ok: true,
+              took: ms(now() - st),
+              ...shardMeta(r),
+              ...(retried ? { retried } : {}),
+            };
             return r;
           } catch (e) {
             if (e instanceof SearchError && CALLER_ERRORS.has(e.code)) throw e;
@@ -510,6 +516,15 @@ function kWayMerge<T>(lists: T[][], cmp: (a: T, b: T) => number, skip: number, l
 }
 
 class ShardTimeout extends Error {}
+
+/** Per-shard diagnostics copied from a shard's response meta (cost and plan flags). */
+function shardMeta(r: SearchResponse): Partial<ShardStatus> {
+  const m = r.meta ?? {};
+  const out: Partial<ShardStatus> = {};
+  for (const k of ['rowsRead', 'statements', 'roundTrips'] as const) if (typeof m[k] === 'number') out[k] = m[k];
+  for (const k of ['sortExact', 'rankWindowed', 'fallback'] as const) if (m[k] !== undefined) out[k] = m[k] as boolean;
+  return out;
+}
 
 function withTimeout<T>(p: Promise<T>, ms_: number, what: string): Promise<T> {
   if (!Number.isFinite(ms_)) return p;
