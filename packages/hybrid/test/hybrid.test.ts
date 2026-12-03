@@ -348,6 +348,15 @@ describe('search', () => {
     expect(spaceMeta(strict, 'visual').hits).toBe(1);
   });
 
+  it('scales the keyword weight when the keyword side fell back to partial matches', async () => {
+    const r = await h.ix.search({ q: 'frisbee onions', filters: u1, prefix: false });
+    expect(r.meta!.hybrid).toMatchObject({ keywordFallback: true, weights: { keyword: 0.25 } });
+    const off = await h.ix.search({ q: 'frisbee onions', filters: u1, prefix: false, hybrid: { fallbackWeight: 1 } });
+    expect(off.meta!.hybrid).toMatchObject({ weights: { keyword: 1 } });
+    const exact = await h.ix.search({ q: 'frisbee', filters: u1 });
+    expect(exact.meta!.hybrid).toMatchObject({ weights: { keyword: 1 } });
+  });
+
   it('caches query embeddings per isolate', async () => {
     const before = h.embedder.calls;
     const a = await h.ix.search({ q: 'sunset ocean', filters: u1 });
