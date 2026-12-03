@@ -5,6 +5,7 @@ export { SearchShard } from '../src/shard.js';
 
 const app = createSearchWorker({
   bucket: 'DATA',
+  maxBodyBytes: 256 * 1024,
   indexes: {
     products: { backend: 'd1', d1: ['DB'], schema, public: false },
     sharded: { backend: 'd1', d1: ['SHARD_0', 'SHARD_1'], schema },

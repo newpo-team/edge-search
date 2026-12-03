@@ -19,7 +19,16 @@
  *
  * @module
  */
-import { SearchError, type BlobStore, type Doc, type SearchRequest, type SortKey } from '@edge-search/core';
+import {
+  limitBytes,
+  readBounded,
+  readNdjson,
+  SearchError,
+  type BlobStore,
+  type Doc,
+  type SearchRequest,
+  type SortKey,
+} from '@edge-search/core';
 import type { SearchWorkerConfig, SearchWorkerEnv } from './config.js';
 import { enqueue, exportIndex, ingestObject, listObjects, type QueueLike } from './ingest.js';
 import { currentKey, forget, openConfigured } from './open.js';
@@ -48,7 +57,8 @@ export class HttpError extends Error {
   }
 }
 
-const MAX_BODY = 50 * 1024 * 1024;
+/** Default request body limit (`maxBodyBytes`): 10 MiB. Larger uploads go through R2 + `/ingest`. */
+export const DEFAULT_MAX_BODY = 10 * 1024 * 1024;
 
 export interface HttpContext {
   waitUntil(p: Promise<unknown>): void;
@@ -122,7 +132,8 @@ async function route(
       }
       return res;
     }
-    if (req.method === 'POST') return json(await (await open()).index.search(await body<SearchRequest>(req)));
+    if (req.method === 'POST')
+      return json(await (await open()).index.search(await body<SearchRequest>(req, maxBody(config))));
     throw new HttpError(405, 'method_not_allowed', 'use GET or POST');
   }
 
@@ -143,22 +154,22 @@ async function route(
         'read_only',
         'memory indexes are built from their R2 source; update it and POST /snapshot',
       );
-    const docs = await documents(req);
+    const docs = await documents(req, maxBody(config));
     return json(await ix.index.upsert(docs));
   }
   if (rest === '/documents/delete' && req.method === 'POST') {
-    const { ids } = await body<{ ids: string[] }>(req);
+    const { ids } = await body<{ ids: string[] }>(req, maxBody(config));
     if (!Array.isArray(ids)) throw new HttpError(400, 'invalid_request', 'body needs ids: string[]');
     return json(await (await open()).index.remove(ids.map(String)));
   }
   if (rest === '/stats' && req.method === 'GET') return json(await (await open()).stats());
   if (rest === '/maintenance' && req.method === 'POST') {
-    const what = await body<{ terms?: boolean; facets?: boolean }>(req).catch(() => ({}));
+    const what = await body<{ terms?: boolean; facets?: boolean }>(req, maxBody(config)).catch(() => ({}));
     const w = Object.keys(what).length ? what : { terms: true, facets: true };
     return json({ result: await (await open()).maintain(w) });
   }
   if (rest === '/ingest' && req.method === 'POST') {
-    const o = await body<{ prefix?: string; keys?: string[] }>(req);
+    const o = await body<{ prefix?: string; keys?: string[] }>(req, maxBody(config));
     const bucket = bucketOf(env, config);
     const keys = await listObjects(bucket, o);
     if (!keys.length) throw new HttpError(400, 'invalid_request', 'no .ndjson / .ndjson.gz objects found');
@@ -175,7 +186,7 @@ async function route(
     return json({ ingested: docs, objects: keys.length, rowsWritten });
   }
   if (rest === '/export' && req.method === 'POST') {
-    const o = await body<{ prefix?: string }>(req).catch(() => ({}) as { prefix?: string });
+    const o = await body<{ prefix?: string }>(req, maxBody(config)).catch(() => ({}) as { prefix?: string });
     return json(await exportIndex(bucketOf(env, config), await open(), o));
   }
   if (rest === '/snapshot' && req.method === 'POST') {
@@ -253,33 +264,50 @@ function json(data: unknown, status = 200, headers: Record<string, string> = {})
   });
 }
 
-async function body<T>(req: Request): Promise<T> {
+const maxBody = (config: SearchWorkerConfig) => config.maxBodyBytes ?? DEFAULT_MAX_BODY;
+
+const tooLarge = (max: number) =>
+  new HttpError(413, 'too_large', `request body over ${max} bytes; stage large uploads in R2 and use /ingest`);
+
+/**
+ * The request body as a byte stream that errors with 413 once more than `max` bytes arrive. Content-Length is checked
+ * first (early reject), but not trusted: the count is enforced on the bytes actually read.
+ */
+function limitedBody(req: Request, max: number): ReadableStream<Uint8Array> | null {
   const len = Number(req.headers.get('content-length') ?? 0);
-  if (len > MAX_BODY) throw new HttpError(413, 'too_large', `request body over ${MAX_BODY} bytes`);
+  if (len > max) throw tooLarge(max);
+  return req.body ? req.body.pipeThrough(limitBytes(max, tooLarge)) : null;
+}
+
+async function body<T>(req: Request, max: number): Promise<T> {
+  const s = limitedBody(req, max);
+  const bytes = s ? await readBounded(s, max, tooLarge) : new Uint8Array();
   try {
-    return (await req.json()) as T;
+    return JSON.parse(new TextDecoder().decode(bytes)) as T;
   } catch {
     throw new HttpError(400, 'invalid_json', 'request body must be JSON');
   }
 }
 
-/** A JSON array of documents, or NDJSON (`content-type: application/x-ndjson`). */
-async function documents(req: Request): Promise<Doc[]> {
-  const len = Number(req.headers.get('content-length') ?? 0);
-  if (len > MAX_BODY)
-    throw new HttpError(413, 'too_large', `request body over ${MAX_BODY} bytes; stage it in R2 and use /ingest`);
+/**
+ * A JSON array of documents, or NDJSON (`content-type: application/x-ndjson`, parsed line by line as it arrives).
+ * Either way at most `max` bytes are read.
+ */
+async function documents(req: Request, max: number): Promise<Doc[]> {
+  const s = limitedBody(req, max);
+  if (!s) throw new HttpError(400, 'invalid_json', 'body must be a JSON array of documents or NDJSON');
   const type = req.headers.get('content-type') ?? '';
-  const text = await req.text();
   try {
-    if (type.includes('ndjson'))
-      return text
-        .split('\n')
-        .filter((l) => l.trim())
-        .map((l) => JSON.parse(l) as Doc);
-    const v = JSON.parse(text) as unknown;
+    if (type.includes('ndjson')) {
+      const docs: Doc[] = [];
+      for await (const d of readNdjson<Doc>(s)) docs.push(d);
+      return docs;
+    }
+    const v = JSON.parse(new TextDecoder().decode(await readBounded(s, max, tooLarge))) as unknown;
     if (!Array.isArray(v)) throw new Error('not an array');
     return v as Doc[];
-  } catch {
+  } catch (e) {
+    if (e instanceof HttpError) throw e;
     throw new HttpError(400, 'invalid_json', 'body must be a JSON array of documents or NDJSON');
   }
 }
