@@ -258,4 +258,49 @@ Two layouts of the same corpus: 10 segments of 1M (built in parallel) and one se
 readahead and split limits; `10m-10seg-v1.json`): cold p50 / p95 3.9 s / 47 s, 795 R2 GETs per cold query (sorted
 2,609, filtered 1,278), warm 1.4 s / 9.6 s. The as-built layout cut cold reads 4.5× (10 segments) to 12× (1 segment).
 
-<!-- SEGMENTS-100M -->
+### 100M documents
+
+10 segments of 10M. **With `rankWindow: 5_000_000`** (relevance ranks the newest 5M documents; totals and facets are
+still estimated over the whole index) — the recommended setting for recency-ordered corpora at this size:
+
+**100m-s100m-rw5m** (s100m, options {"rankWindow":5000000})
+
+| Class    | cold p50 / p95 ms¹ | warm p50 / p95 ms² | CPU p50 ms cold / warm³ | R2 GETs cold (avg) | MB read cold (avg) | peak MB⁴ | $ / 1M queries cold / warm⁵ |
+| -------- | ------------------ | ------------------ | ----------------------- | ------------------ | ------------------ | -------- | --------------------------- |
+| keyword  | 2587 / 8005        | 160 / 743          | 287 / 144               | 138                | 15.3               | 17.2     | $56 / $3                    |
+| prefix   | 1796 / 11720       | 170 / 2108         | 142 / 118               | 132                | 11.6               | 16.7     | $51 / $3                    |
+| filtered | 7603 / 13030       | 268 / 2159         | 733 / 236               | 188                | 24.3               | 17.5     | $83 / $5                    |
+| faceted  | 3539 / 7741        | 345 / 698          | 250 / 282               | 150                | 16.0               | 17.2     | $59 / $6                    |
+| typo     | 3124 / 7102        | 136 / 402          | 339 / 109               | 137                | 14.0               | 17.0     | $56 / $2                    |
+| sorted   | 1693 / 7210        | 100 / 648          | 205 / 75                | 105                | 12.1               | 16.4     | $42 / $2                    |
+| browse   | 1736 / 1825        | 270 / 594          | 346 / 152               | 79                 | 13.7               | 21.6     | $36 / $3                    |
+| **all**  | 2517 / 11425       | 190 / 1364         | 329 / 159               | 140                | 15.6               | 21.6     | $57 / $3                    |
+
+**Exhaustive ranking** (no `rankWindow`) was stopped after the keyword and typeahead classes (25 queries): broad
+queries scan their whole posting lists across 10 segments.
+
+| Class   | queries | cold p50 / p95 ms¹ | R2 GETs cold (avg) | R2 GETs cold (max) |
+| ------- | ------- | ------------------ | ------------------ | ------------------ |
+| keyword | 15      | 4294 / 27928       | 820                | 2535               |
+| prefix  | 10      | 1878 / 31204       | 1013               | 3407               |
+
+`software engineer` alone (19.7M matches) read 1,253 objects / 264 MB of postings. Before `minPrefixLength` (3) was
+added, a 2-letter typeahead (`nurse pr`) exceeded the Worker's per-invocation request limit (10,000) cold.
+
+### Findings
+
+1. **Storage is the win**: 413 bytes per posting in R2 — 41 GB for 100M documents, $0.62 / month, no 10 GB limit, no
+   shards to manage. The same corpus on D1 would take ~20 databases and ≈ $130 / month of storage.
+2. **Queries cost more and take longer than sharded sqlite.** At 10M, cold p50 1.9–2.8 s (sharded sqlite at 5M on 4
+   shards: ≈ 120 ms p50 / 540 ms p95 server time, local estimate), warm p50 0.35–0.6 s at the client. The Worker does
+   the scoring in JavaScript (CPU p50 0.3–0.6 s per query at 10M) and every cold step is an R2 round trip (40–90 ms).
+3. **Warm traffic is cheap**: with the Cache API and the isolate LRU, repeated queries read ~0 R2 objects; cost is
+   request + CPU: $3–9 per million queries (sharded sqlite: $5–21 per million, mostly rows read).
+4. **Cold traffic costs R2 reads**: 67–178 GETs per cold query at 10M ($32–76 per million), 140 at 100M with
+   `rankWindow` ($57 per million). Fewer, larger segments read less; more segments answer cold queries faster.
+5. **`rankWindow` makes 100M behave like 10M**: with the newest 5M ranked, 100M answers in p50 2.5 s cold / 0.19 s warm
+   with 140 GETs; without it, broad queries read hundreds to thousands of objects.
+6. **The memory bound holds at scale**: the largest query held 21.6 MiB at 100M and 23.4 MiB at 10M (16 MiB page
+   budget + reads in flight); no request hit the 128 MB isolate limit.
+7. **Building is cheap and parallel**: ≈ 9–10k documents/s per 2-vCPU container; 100M in 30 minutes on 10 containers
+   ($3.35 of batch compute for every build of this benchmark together).

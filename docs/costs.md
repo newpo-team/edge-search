@@ -93,7 +93,21 @@ Cold queries read tens to hundreds of objects (dictionary, posting heads and blo
 warm queries are served by the isolate LRU and the Cache API and cost request + CPU only. CPU is the steady-state cost:
 broad queries decode and score postings in the Worker.
 
-<!-- SEGMENTS-COSTS -->
+| Index (benchmark corpus)           | R2 reads per cold query | $ / 1M cold queries | $ / 1M warm queries | CPU p50 per query |
+| ---------------------------------- | ----------------------- | ------------------- | ------------------- | ----------------- |
+| 10M, 10 segments of 1M             | 178                     | $76                 | $9                  | 0.44–0.58 s       |
+| 10M, 1 segment                     | 67                      | $32                 | $6                  | 0.29–0.37 s       |
+| 100M, 10 segments, `rankWindow` 5M | 140                     | $57                 | $3                  | 0.16–0.33 s       |
+
+$ per query = $0.30/M request + CPU-ms × $0.02/M + R2 reads × $0.36/M, at list prices beyond the included allowances
+(10M requests, 30M CPU-ms and 10M Class B reads per month are included). A cold query is one whose pages are in
+neither the isolate LRU nor the Cache API; real traffic repeats dictionary pages, skip data and columns, so the mix sits
+between the two columns.
+
+**Worked example — 100M job postings, 10M searches / month, half of them cold**: storage $0.62; R2 reads 5M × 140 =
+700M Class B ≈ $248; CPU ≈ 10M × 0.25 s = 2.5B CPU-ms ≈ $50; requests ≈ $3 → ≈ $300 / month. The same traffic on
+sharded sqlite (≈ 20 D1 databases) costs ≈ $130 storage + rows read ($5–21 per million queries ≈ $50–210). Segments
+pay off when storage dominates (huge, rarely-searched or archive indexes) or when the cache hit rate is high.
 
 ## Worked example: a job board with 5M postings
 
