@@ -52,7 +52,7 @@ on a write, 404 unknown index/route, 409 schema mismatch, 413 too large, 502 sto
 | `GET /v1/indexes/:name/search`            | search/public | `q, limit, page, cursor, sort=field:desc,f2, facets=a,b, facetLimit, filters=<JSON>, fields=a,b, fuzzy, prefix, highlight, matches, timeoutMs, near=lat,lng,km (sort=_distance), boost=0` |
 | `POST /v1/indexes/:name/search`           | search/public | a `SearchRequest`                                                                                                                                                                         |
 | `GET /v1/indexes/:name/documents/:id`     | search        |                                                                                                                                                                                           |
-| `POST /v1/indexes/:name/documents`        | admin         | JSON array or NDJSON (`content-type: application/x-ndjson`), ≤ 50 MB                                                                                                                      |
+| `POST /v1/indexes/:name/documents`        | admin         | JSON array or NDJSON (`content-type: application/x-ndjson`, parsed as it arrives), ≤ `maxBodyBytes` (10 MiB); larger loads: R2 + `/ingest`                                                |
 | `POST /v1/indexes/:name/documents/delete` | admin         | `{"ids": [...]}`                                                                                                                                                                          |
 | `GET /v1/indexes/:name/stats`             | admin         | per-shard documents, bytes, data version                                                                                                                                                  |
 | `POST /v1/indexes/:name/maintenance`      | admin         | `{"terms": true, "facets": true}` (default both)                                                                                                                                          |
@@ -62,6 +62,11 @@ on a write, 404 unknown index/route, 409 schema mismatch, 413 too large, 502 sto
 
 Auth: `Authorization: Bearer <key>`. Keys are compared in constant time (SHA-256 digests). CORS for browser search
 is opt-in via `corsOrigins`.
+
+Request bodies are limited to `maxBodyBytes` (config, default 10 MiB). `Content-Length` rejects early, but the limit
+is enforced on the bytes actually read, so a missing or false length can't push a large body into memory; over the
+limit the response is `413 too_large`. Raise it with care: a JSON body is held as bytes, text and parsed documents at
+once (≈ 3–5× its size in a 128 MB isolate). Bulk loads belong in R2 (below).
 
 ## Service-binding RPC
 
@@ -87,8 +92,9 @@ Service bindings are private to your account, so RPC calls need no API key.
    documents each.
 2. `POST /v1/indexes/jobs/ingest {"prefix": "staging/2026-11-18/"}`.
 3. With a queue configured, the worker enqueues one message per object (`202 {"queued": n}`); the consumer streams
-   each object (gunzip → NDJSON line by line → upserts of 2,000 documents, routed to shards). Without a queue the
-   objects are ingested in the request.
+   each object (gunzip → NDJSON line by line → upserts of 2,000 documents or ~4 MB of JSON, whichever comes first,
+   routed to shards). Without a queue the objects are ingested in the request. Objects are never read whole, so their
+   size is not limited by isolate memory; a single line (document) may be up to 16 Mi characters.
 
 Messages are idempotent (upserts by id), so retries are safe; failures retry with exponential backoff. Throughput:
 one D1 database ingested ≈ 2,900 documents/s from a single writer in the benchmark — run one consumer per shard
@@ -98,9 +104,11 @@ document.
 ## Backups and exports
 
 `POST /v1/indexes/:name/export` streams every stored document into gzipped NDJSON objects
-(`exports/<index>/<timestamp>/shard-000-00000.ndjson.gz`, ≤ 100k documents each, multipart above 8 MB) plus a
+(`exports/<index>/<timestamp>/shard-000-00000.ndjson.gz`, ≤ 100k documents each) plus a
 `manifest.json` with the schema. An export is valid ingestion input, so restore = `ingest` of the export prefix
-into an empty index; it is also the backfill step of [rebalancing](sharding.md#rebalancing-changing-n).
+into an empty index; it is also the backfill step of [rebalancing](sharding.md#rebalancing-changing-n). Each object
+is serialized, gzipped and uploaded while the documents are read (multipart, 8 MiB parts), so an export holds one
+page of documents and one part at a time, whatever the index size.
 
 D1 additionally offers Time Travel (point-in-time restore of a database; see Cloudflare's D1 docs for the retention window) — useful for
 operator mistakes; exports are portable (other accounts, other backends).

@@ -18,6 +18,9 @@ Known limits and trade-offs, by backend. Most are deliberate — each one keeps 
 ## memory
 
 - Everything in isolate memory (128 MB per isolate): size by snapshot, ≤ ~5 MB gzipped (≈ 10–20k job postings).
+  Snapshot loads and saves stream (format v3), so the index itself is the budget, not ~2× it; the source documents
+  are held while a snapshot is rebuilt from them. See [architecture.md](architecture.md#memory-budget).
+- A v2 snapshot (written by 0.2 and earlier) is still loaded the old, buffered way until it is rewritten (next version).
 - Typo expansion scans the vocabulary linearly: 1–10 ms queries at 10–50k long documents.
 - Writes rebuild the whole index on the next search — batch them; publish by bumping the data version.
 
@@ -54,5 +57,11 @@ Known limits and trade-offs, by backend. Most are deliberate — each one keeps 
 ## worker
 
 - Memory indexes are read-only through the API (rebuilt from their R2 source).
+- Request bodies ≤ `maxBodyBytes` (default 10 MiB); larger loads go through R2 + `/ingest`, which streams. NDJSON
+  lines (documents) ≤ 16 Mi characters.
+- Service-binding RPC arguments are structured-cloned whole (Workers caps an RPC message at 32 MiB); send large
+  loads through R2 as well.
+- `refreshStats()` holds one counter per distinct facet value; a facet over millions of distinct values (ids, URLs)
+  costs memory proportional to them — facet on bounded fields.
 - No per-key index scoping or rate limiting yet (put the worker behind Cloudflare rate limiting rules if exposed
   publicly).

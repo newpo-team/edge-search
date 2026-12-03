@@ -6,6 +6,30 @@ All packages share one version.
 
 ## [Unreleased]
 
+### Added
+
+- `@edge-search/core` streaming helpers: `gzipStream` / `gunzipStream`, `readLines` (bounded line length),
+  `ndjsonStream`, `readBounded` / `limitBytes`, `putStream` (unknown-length stream → R2, multipart), `BlobWriter`,
+  `blobStream`, `readNdjsonObject`. `BlobStore` gains optional `createMultipartUpload` (an `R2Bucket` has it).
+- `@edge-search/memory`: `MemoryIndex.fromStream`, `loadIndex`, `snapshotLines()`, `export()`; `loadSnapshot` is
+  deprecated (v2 only, buffered).
+- `bench/local/memory-peak.ts` (smallest heap each snapshot load / save completes under, v2 vs v3) and a guard test.
+
+### Changed
+
+- **Streaming I/O everywhere in Workers** (128 MB isolates): no path reads or writes a whole object or body into
+  memory any more. See the [memory budget](docs/architecture.md#memory-budget).
+  - Memory snapshots use **format v3**, gzipped NDJSON streamed both ways (header, one line per document, posting
+    chunks, trailer): saves upload 8 MiB multipart parts as they are produced, loads build the index as lines
+    arrive. Peak heap of a 20k-job-posting load: 94 MB → 64 MB (index alone: 56 MB); 40k: 173 MB (+67 MB of
+    buffers) → 116 MB. v2 snapshots are still read; unknown versions are rebuilt from the source as before.
+  - Worker: memory sources, R2 ingestion and exports stream (gunzip / gzip and NDJSON line by line, multipart
+    uploads); ingestion batches by documents and bytes.
+  - HTTP request bodies: `maxBodyBytes` config (default **10 MiB**, previously a 50 MB `Content-Length`-only check),
+    enforced on the bytes read; NDJSON uploads are parsed as they arrive.
+  - sqlite `upsert` sends each round trip as soon as it is serialized instead of serializing the whole call first;
+    `refreshStats` folds shard results without intermediate copies.
+
 ## [0.2.0] - 2026-12-03
 
 ### Fixed
