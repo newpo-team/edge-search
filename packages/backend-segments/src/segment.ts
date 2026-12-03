@@ -11,7 +11,7 @@ import { inflateRaw } from './deflate.js';
 import { DictReader, type DictEntry } from './dict.js';
 import { BLOCK, segKey, STORED_BLOCK, SUPER, ZONE, type SegmentMeta } from './format.js';
 import type { PageReader } from './pages.js';
-import { decodeBlock, entrySize, readEntry, TFN_STEP, type DecodedBlock, type SkipEntry } from './postings.js';
+import { BITMAP, decodeBlock, entrySize, readEntry, TFN_STEP, type DecodedBlock, type SkipEntry } from './postings.js';
 import { MULTI } from './builder.js';
 
 const PAGE_IDS = Math.floor((64 << 10) / 20);
@@ -20,7 +20,6 @@ const DEL_PER_PAGE = (64 << 10) / 4;
 export class SegmentReader {
   readonly n: number;
   readonly dict: DictReader;
-  private readonly rowField = new Map<string, { kind: string; offset: number }>();
   private typoIndex: Promise<Record<string, [number, number]>> | null = null;
 
   constructor(
@@ -30,7 +29,6 @@ export class SegmentReader {
   ) {
     this.n = meta.docs;
     this.dict = new DictReader(pages, this.key('dict'), meta.dict.root, meta.sizes.dict ?? 0);
-    for (const f of meta.rows.fields) this.rowField.set(f.name, f);
   }
 
   key(obj: string): string {
@@ -49,37 +47,49 @@ export class SegmentReader {
    * field. `sameWeights`: the query's field weights equal the build-time weights (tighter block bounds).
    */
   cursor(e: DictEntry, mul: number, weights: readonly number[], text: boolean): TermCursor {
+    if (!text && e.maxImpact === BITMAP) return new BitmapCursor(this, e, 0, weights, false);
     return new TermCursor(this, e, text ? mul : 0, weights, text);
   }
 
   // ---- rows ---------------------------------------------------------------------------------------------------
 
-  /** Loads the rows of insertion indexes `is` (ascending). Returns a getter for the row bytes of each. */
-  async rows(is: readonly number[]): Promise<RowView> {
-    const stride = this.meta.rows.stride;
-    const key = this.key('rows');
+  /**
+   * Doc values of insertion indexes `is` (ascending) for `fields` (default: all columns). Each column is a narrow
+   * object, so sparse candidates touch few pages; when they touch a large share of a column's pages in a stretch, the
+   * stretch is read in coalesced ranges.
+   */
+  async rows(is: readonly number[], fields?: readonly string[]): Promise<RowView> {
+    const want = fields ? this.meta.rows.fields.filter((f) => fields.includes(f.name)) : this.meta.rows.fields;
+    const out = new Map<string, Map<number, number | { ord: number } | { multi: number } | null>>();
     const P = this.pages.pageSize;
-    // Read page-sized spans covering the requested rows (adjacent rows share reads).
-    const spans: Array<[number, number]> = [];
-    for (const i of is) {
-      const a = i * stride;
-      const b = a + stride;
-      const last = spans[spans.length - 1];
-      if (last && Math.floor(a / P) <= Math.floor((last[1] - 1) / P) + 1 && b - last[0] <= P * 8)
-        last[1] = Math.max(last[1], b);
-      else spans.push([a, b]);
-    }
-    const bufs = await Promise.all(spans.map(([a, b]) => this.pages.read(key, a, b)));
-    const map = new Map<number, Uint8Array>();
-    let s = 0;
-    for (const i of is) {
-      const a = i * stride;
-      while (spans[s]![1] <= a) s++;
-      const buf = bufs[s]!;
-      const off = a - spans[s]![0];
-      map.set(i, buf.subarray(off, off + stride));
-    }
-    return new RowView(map, this.rowField);
+    await Promise.all(
+      want.map(async (f) => {
+        const key = this.key(f.obj);
+        const w = f.width;
+        const vals = new Map<number, number | { ord: number } | { multi: number } | null>();
+        out.set(f.name, vals);
+        if (!is.length) return;
+        // Dense enough → prefetch the whole stretch (coalesced GETs); else read row by row through the page cache.
+        const a = is[0]! * w;
+        const b = (is[is.length - 1]! + 1) * w;
+        const pagesSpanned = Math.floor((b - 1) / P) - Math.floor(a / P) + 1;
+        const touched = new Set(is.map((i) => Math.floor((i * w) / P))).size;
+        if (touched * 2 >= pagesSpanned) await this.pages.prefetch(key, a, b);
+        else
+          await Promise.all(
+            [...new Set(is.map((i) => Math.floor((i * w) / P)))].map((p) =>
+              this.pages.prefetch(key, p * P, Math.min(this.meta.sizes[f.obj] ?? 0, (p + 1) * P)),
+            ),
+          );
+        await Promise.all(
+          is.map(async (i) => {
+            const bytes = await this.pages.read(key, i * w, i * w + w);
+            vals.set(i, decodeSlot(f.kind, w, bytes));
+          }),
+        );
+      }),
+    );
+    return new RowView(out);
   }
 
   /** Zone entries (min, max per zone field) of zones [z0, z1]. */
@@ -100,7 +110,7 @@ export class SegmentReader {
   /** Stamp of insertion index i (row read unless the segment is dense). */
   async stamp(i: number): Promise<number> {
     if (this.meta.dense) return this.meta.stampMin + i;
-    const r = await this.rows([i]);
+    const r = await this.rows([i], ['_stamp']);
     return this.meta.stampMin + r.stamp(i);
   }
 
@@ -323,41 +333,42 @@ export class SegmentReader {
   }
 }
 
-/** Row bytes of loaded documents, decoded on access. */
+function decodeSlot(kind: string, w: number, b: Uint8Array): number | { ord: number } | { multi: number } | null {
+  if (kind === 'stamp') return readU32(b, 0);
+  if (kind === 'num') {
+    const hi = readU32(b, 4);
+    if (hi === 0x7ff90000) return { ord: readU32(b, 0) };
+    if (hi === 0x7ff80000 && readU32(b, 0) === 0) return null;
+    const v = readF64(b, 0);
+    return Number.isNaN(v) ? null : v;
+  }
+  const v = w === 1 ? b[0]! : w === 2 ? b[0]! | (b[1]! << 8) : readU32(b, 0);
+  if (v === 0) return null;
+  if (w === 4 && v >= MULTI) return { multi: v - MULTI };
+  return v - 1;
+}
+
+/** Decoded doc values of loaded documents. */
 export class RowView {
-  constructor(
-    private readonly map: Map<number, Uint8Array>,
-    private readonly fields: Map<string, { kind: string; offset: number }>,
-  ) {}
+  constructor(private readonly cols: Map<string, Map<number, number | { ord: number } | { multi: number } | null>>) {}
 
   has(i: number): boolean {
-    return this.map.has(i);
+    for (const c of this.cols.values()) return c.has(i);
+    return false;
   }
 
   stamp(i: number): number {
-    return readU32(this.map.get(i)!, 0);
+    return this.cols.get('_stamp')!.get(i) as number;
   }
 
-  /** A sort / geo slot: number, `{ord}` for a string ordinal (1-based), or null. */
+  /** A sort / geo value: number, `{ord}` for a string ordinal (1-based), or null. */
   num(i: number, field: string): number | { ord: number } | null {
-    const f = this.fields.get(field);
-    if (!f) return null;
-    const b = this.map.get(i)!;
-    const hi = readU32(b, f.offset + 4);
-    if (hi === 0x7ff90000) return { ord: readU32(b, f.offset) };
-    if (hi === 0x7ff80000 && readU32(b, f.offset) === 0) return null;
-    const v = readF64(b, f.offset);
-    return Number.isNaN(v) ? null : v;
+    return (this.cols.get(field)?.get(i) ?? null) as number | { ord: number } | null;
   }
 
   /** A facet slot: value ordinal (0-based), `{multi: offset}`, or null. */
   facet(i: number, field: string): number | { multi: number } | null {
-    const f = this.fields.get(field);
-    if (!f) return null;
-    const v = readU32(this.map.get(i)!, f.offset);
-    if (v === 0) return null;
-    if (v >= MULTI) return { multi: v - MULTI };
-    return v - 1;
+    return (this.cols.get(field)?.get(i) ?? null) as number | { multi: number } | null;
   }
 }
 
@@ -659,6 +670,71 @@ export class DeleteCursor {
         if (q < m && readU32(b, q * 4) === x) gone[k] = 1;
         k++;
       }
+    }
+  }
+}
+
+/** A dense keyword term stored as a bitmap (see `BITMAP`): virtual blocks of 4,096 docs, probes read single bytes. */
+export class BitmapCursor extends TermCursor {
+  private static readonly SPAN = 4096;
+  override max = 0;
+
+  override init(): Promise<void> {
+    // Small bitmaps are fetched whole in one ranged read; large ones page by page.
+    const pages = this.seg.pages;
+    return this.e.len <= pages.budget / 16
+      ? pages.prefetch(this.seg.key('post'), this.e.off, this.e.off + this.e.len)
+      : Promise.resolve();
+  }
+
+  private range(b: number) {
+    const S = BitmapCursor.SPAN;
+    return { b, first: b * S, last: Math.min(this.seg.n - 1, (b + 1) * S - 1), ub: 0 };
+  }
+
+  override async blockAt(doc: number) {
+    if (doc >= this.seg.n) return null;
+    return this.range(Math.floor(Math.max(0, doc) / BitmapCursor.SPAN));
+  }
+
+  override async superAt(doc: number) {
+    if (doc >= this.seg.n) return null;
+    const S = BitmapCursor.SPAN * 64;
+    const s = Math.floor(Math.max(0, doc) / S);
+    return { first: s * S, last: Math.min(this.seg.n - 1, (s + 1) * S - 1), ub: 0 };
+  }
+
+  override async boundIn(): Promise<number> {
+    return 0;
+  }
+
+  override async docsIn(lo: number, hi: number): Promise<{ docs: number[]; scores: number[] }> {
+    hi = Math.min(hi, this.seg.n - 1);
+    const docs: number[] = [];
+    if (hi < lo) return { docs, scores: [] };
+    const bytes = await this.seg.pages.read(this.seg.key('post'), this.e.off + (lo >> 3), this.e.off + (hi >> 3) + 1);
+    for (let d = lo; d <= hi; d++) if (bytes[(d >> 3) - (lo >> 3)]! & (1 << (d & 7))) docs.push(d);
+    return { docs, scores: docs.map(() => 0) };
+  }
+
+  override async probe(cands: Int32Array | number[], hit: Uint8Array): Promise<void> {
+    if (!cands.length) return;
+    const key = this.seg.key('post');
+    const P = this.seg.pages.pageSize;
+    // one read per page touched
+    let k = 0;
+    while (k < cands.length) {
+      const byte0 = cands[k]! >> 3;
+      const pageEnd = (Math.floor((this.e.off + byte0) / P) + 1) * P - this.e.off;
+      let j = k;
+      while (j + 1 < cands.length && cands[j + 1]! >> 3 < pageEnd) j++;
+      const lastByte = Math.min(cands[j]! >> 3, this.e.len - 1);
+      const bytes = await this.seg.pages.read(key, this.e.off + byte0, this.e.off + lastByte + 1);
+      for (let x = k; x <= j; x++) {
+        const d = cands[x]!;
+        if (d >> 3 <= lastByte && bytes[(d >> 3) - byte0]! & (1 << (d & 7))) hit[x] = 1;
+      }
+      k = j + 1;
     }
   }
 }

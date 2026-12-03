@@ -112,7 +112,7 @@ export async function mergeSegments(
       for (let i = a; i < Math.min(r.n, a + 256); i++) if (!gone.has(i)) is.push(i);
       if (!is.length) continue;
       const docs = await r.docs(is);
-      const stamps = r.meta.dense ? null : await r.rows(is);
+      const stamps = r.meta.dense ? null : await r.rows(is, ['_stamp']);
       for (const i of is) await b.add(docs.get(i) as Doc, r.meta.stampMin + (stamps ? stamps.stamp(i) : i));
     }
   }

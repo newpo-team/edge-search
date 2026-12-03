@@ -27,7 +27,8 @@ import { ByteReader, ByteWriter, utf8 } from './bytes.js';
 import { deflateRaw, type Compressor } from './deflate.js';
 import { DictWriter } from './dict.js';
 import { geoTerm, isTextTerm, kwTerm, segKey, STORED_BLOCK, ZONE, type RowField, type SegmentMeta } from './format.js';
-import { encodePostings, quantizeTfn } from './postings.js';
+import { trieTerms } from './trie.js';
+import { BITMAP, encodePostings, quantizeTfn, useBitmap } from './postings.js';
 import type { ObjectWriter, SegmentStore } from './store.js';
 
 /** Temporary storage for sorted postings runs (the Node CLI uses files). */
@@ -105,7 +106,8 @@ export class SegmentBuilder {
   private readonly stamps: number[] = [];
   private dense = true;
   private readonly rowFields: RowField[] = [];
-  private readonly stride: number;
+  private facetSlots: Uint32Array[];
+  private cols = new Map<string, Sink>();
   private readonly facetFields: string[];
   private readonly facetVals: Array<Map<string, number>>;
   private readonly facetCounts: number[][];
@@ -118,7 +120,7 @@ export class SegmentBuilder {
   private readonly zones: number[] = [];
   private pendingDocs: string[] = [];
   private readonly docOffsets: number[] = [0];
-  private sinks!: { docs: Sink; rows: Sink };
+  private sinks!: { docs: Sink };
   private opened = false;
   private readonly compress: Compressor;
 
@@ -133,24 +135,15 @@ export class SegmentBuilder {
     this.sumLen = new Array<number>(this.nf).fill(0);
     this.lensBuf = new Uint16Array(1024 * this.nf);
     this.compress = o.compress ?? deflateRaw;
-    let off = 4; // stamp offset (u32)
+    this.rowFields.push({ name: '_stamp', kind: 'stamp', width: 4, obj: 'c.stamp' });
     this.sortFields = [...schema.sortable];
-    for (const f of this.sortFields) {
-      this.rowFields.push({ name: f, kind: 'num', offset: off });
-      off += 8;
-    }
+    this.sortFields.forEach((f, k) => this.rowFields.push({ name: f, kind: 'num', width: 8, obj: `c.n${k}` }));
     this.facetFields = [...schema.facets];
-    for (const f of this.facetFields) {
-      this.rowFields.push({ name: f, kind: 'facet', offset: off });
-      off += 4;
+    if (schema.source.geo) {
+      this.rowFields.push({ name: '_lat', kind: 'num', width: 8, obj: 'c.lat' });
+      this.rowFields.push({ name: '_lng', kind: 'num', width: 8, obj: 'c.lng' });
     }
-    const geo = schema.source.geo;
-    if (geo) {
-      this.rowFields.push({ name: '_lat', kind: 'num', offset: off });
-      this.rowFields.push({ name: '_lng', kind: 'num', offset: off + 8 });
-      off += 16;
-    }
-    this.stride = off;
+    this.facetSlots = this.facetFields.map(() => new Uint32Array(1024));
     this.facetVals = this.facetFields.map(() => new Map());
     this.facetCounts = this.facetFields.map(() => []);
     this.fmSinks = this.facetFields.map(() => null);
@@ -166,10 +159,8 @@ export class SegmentBuilder {
   private async open(): Promise<void> {
     if (this.opened) return;
     this.opened = true;
-    this.sinks = {
-      docs: new Sink(await this.store.writer(this.key('docs'))),
-      rows: new Sink(await this.store.writer(this.key('rows'))),
-    };
+    this.sinks = { docs: new Sink(await this.store.writer(this.key('docs'))) };
+    for (const f of this.rowFields) this.cols.set(f.name, new Sink(await this.store.writer(this.key(f.obj))));
   }
 
   private key(obj: string): string {
@@ -238,15 +229,28 @@ export class SegmentBuilder {
         this.accBytes += 2;
       }
 
-    // Row.
-    const rw = this.sinks.rows.w_();
-    const at = rw.length;
-    rw.u32(st - this.o.stampBase);
+    // Doc-value columns.
+    const col = (name: string) => this.cols.get(name)!;
+    col('_stamp')
+      .w_()
+      .u32(st - this.o.stampBase);
+    await col('_stamp').after(4);
     const zone: number[] = [st];
     for (let k = 0; k < this.sortFields.length; k++) {
       const v = sortValue(doc[this.sortFields[k]!]);
+      const cw = col(this.sortFields[k]!);
+      const rw = cw.w_();
       if (typeof v === 'number') {
         rw.f64(v);
+        for (const t of trieTerms(this.sortFields[k]!, v)) {
+          const acc = this.acc(t);
+          if (acc.last === i) continue;
+          const before = acc.w.length;
+          acc.w.varint(i - acc.last - 1);
+          acc.last = i;
+          acc.df++;
+          this.accBytes += acc.w.length - before;
+        }
         zone.push(v);
       } else if (typeof v === 'string') {
         const m = this.strVals[k]!;
@@ -260,6 +264,7 @@ export class SegmentBuilder {
         rw.u32(NULL_HI);
         zone.push(NaN);
       }
+      await cw.after(8);
     }
     for (let k = 0; k < this.facetFields.length; k++) {
       const vals = [...new Set(valuesOf(doc[this.facetFields[k]!]))];
@@ -274,24 +279,37 @@ export class SegmentBuilder {
         counts[ord]!++;
         return ord;
       });
-      if (ords.length === 0) rw.u32(0);
-      else if (ords.length === 1) rw.u32(ords[0]! + 1);
+      let slot: number;
+      if (ords.length === 0) slot = 0;
+      else if (ords.length === 1) slot = ords[0]! + 1;
       else {
         let sink = this.fmSinks[k];
         if (!sink) sink = this.fmSinks[k] = new Sink(await this.store.writer(this.key(`fm.${k}`)));
         if (sink.size >= MULTI) throw new Error('multi-valued facet table exceeds 2 GiB');
-        rw.u32(MULTI + sink.size);
+        slot = MULTI + sink.size;
         const b = new ByteWriter(16);
         b.varint(ords.length);
         for (const o of ords) b.varint(o + 1);
         await sink.write(b.finish());
       }
+      let arr = this.facetSlots[k]!;
+      if (arr.length <= i) {
+        const next = new Uint32Array(arr.length * 2);
+        next.set(arr);
+        this.facetSlots[k] = arr = next;
+      }
+      arr[i] = slot;
     }
     if (s.source.geo) {
-      rw.f64(pt ? pt[0] : NaN);
-      rw.f64(pt ? pt[1] : NaN);
+      col('_lat')
+        .w_()
+        .f64(pt ? pt[0] : NaN);
+      await col('_lat').after(8);
+      col('_lng')
+        .w_()
+        .f64(pt ? pt[1] : NaN);
+      await col('_lng').after(8);
     }
-    await this.sinks.rows.after(rw.length - at);
     this.zoneAdd(zone);
 
     // Stored document.
@@ -371,7 +389,29 @@ export class SegmentBuilder {
     this.flushZone();
     const sizes: Record<string, number> = {};
     sizes.docs = await this.sinks.docs.close();
-    sizes.rows = await this.sinks.rows.close();
+    for (const f of this.rowFields) sizes[f.obj] = await this.cols.get(f.name)!.close();
+    // Facet columns: the narrowest width that holds every slot of this segment.
+    for (let k = 0; k < this.facetFields.length; k++) {
+      const slots = this.facetSlots[k]!.subarray(0, n);
+      let max = 0;
+      for (let x = 0; x < n; x++) if (slots[x]! > max) max = slots[x]!;
+      const width: 1 | 2 | 4 = max < 0xff ? 1 : max < 0xffff ? 2 : 4;
+      const obj = `c.f${k}`;
+      const sink = new Sink(await this.store.writer(this.key(obj)));
+      const chunk = 1 << 16;
+      for (let a = 0; a < n; a += chunk) {
+        const part = slots.subarray(a, Math.min(n, a + chunk));
+        const out =
+          width === 1
+            ? Uint8Array.from(part)
+            : width === 2
+              ? new Uint8Array(Uint16Array.from(part).buffer)
+              : new Uint8Array(Uint32Array.from(part).buffer);
+        await sink.write(out);
+      }
+      sizes[obj] = await sink.close();
+      this.rowFields.push({ name: this.facetFields[k]!, kind: 'facet', width, obj });
+    }
     for (let k = 0; k < this.fmSinks.length; k++)
       if (this.fmSinks[k]) sizes[`fm.${k}`] = await this.fmSinks[k]!.close();
 
@@ -493,7 +533,13 @@ export class SegmentBuilder {
         }
       }
       enc.reset();
-      const { maxImpact } = encodePostings({ docs, masks: rMasks, tfns: rTfns }, nf, weights, enc);
+      let maxImpact: number;
+      if (!text && useBitmap(df, n)) {
+        const bits = new Uint8Array(Math.ceil(n / 8));
+        for (let k = 0; k < df; k++) bits[docs[k]! >> 3]! |= 1 << (docs[k]! & 7);
+        enc.bytes(bits);
+        maxImpact = BITMAP;
+      } else maxImpact = encodePostings({ docs, masks: rMasks, tfns: rTfns }, nf, weights, enc).maxImpact;
       await post.write(enc.view_());
       await dict.add(term, df, enc.length, maxImpact);
       if (text) typo.add(term, df);
@@ -526,7 +572,7 @@ export class SegmentBuilder {
       weights,
       sizes,
       dict: { root: d.root, levels: d.levels, terms: d.terms, interior: d.interior },
-      rows: { stride: this.stride, fields: this.rowFields },
+      rows: { fields: this.rowFields },
       zones: this.zoneFields,
       facets: this.facetFields.map((f, k) => ({
         field: f,
@@ -534,6 +580,7 @@ export class SegmentBuilder {
         top: Math.min(1000, this.facetVals[k]!.size),
       })),
       strings,
+      trie: true,
       ...(deletes ? { deletes } : {}),
       created: Date.now(),
     };

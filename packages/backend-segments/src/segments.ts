@@ -57,6 +57,7 @@ import type { DictEntry } from './dict.js';
 import { runEngine, type Clause, type EngineOptions, type Entry, type SegPlan } from './engine.js';
 import { geoTerm, kwTerm, segName, type Manifest, type SegmentMeta } from './format.js';
 import { commitManifest, loadManifest, nonce } from './manifest.js';
+import { rangeKeys, splitRange } from './trie.js';
 import { mergePlan, mergeSegments, type MergeOptions } from './merge.js';
 import { PageReader, type PageReaderOptions, type PageStats } from './pages.js';
 import { SegmentReader, type TermCursor } from './segment.js';
@@ -91,6 +92,7 @@ export interface SegmentsIndexOptions<D extends Doc = Doc> {
 type CursorState = { s: number; v: Array<number | string | null> | null; st: number; f?: 1; t?: number; d?: number };
 
 const MAX_DEPTH = 10_000;
+type RangeF = Extract<ReturnType<typeof normalizeFilters>[number], { op: 'range' }>;
 const PREFIX_WEIGHT = 0.8;
 const SYNONYM_WEIGHT = 0.8;
 const MAX_TYPO_CANDIDATES = 8;
@@ -235,6 +237,16 @@ export class SegmentsIndex<D extends Doc = Doc> implements SearchIndex<D> {
     const extra: string[] = [];
     for (const f of filters) if (f.op !== 'range') for (const v of f.values) extra.push(kwTerm(f.field, v));
     const cells = near ? coverCells(near) : null;
+    // Numeric range filters → trie terms (segments built with them) + edge buckets to verify.
+    const tries = new Map<RangeF, { terms: string[]; edges: string[] }>();
+    for (const f of filters) {
+      if (f.op !== 'range') continue;
+      const keys = rangeKeys(f);
+      if (!keys) continue;
+      const t = splitRange(f.field, keys[0], keys[1]);
+      tries.set(f, t);
+      extra.push(...t.terms);
+    }
     if (cells) for (const c of cells) extra.push(geoTerm(c));
     const exp = await this.expand(segs, parsed, req.fuzzy !== false, extra);
     const N = Math.max(1, m.docs);
@@ -269,6 +281,19 @@ export class SegmentsIndex<D extends Doc = Doc> implements SearchIndex<D> {
               scoring: false,
             });
         }
+        const rowRanges: RangeF[] = [];
+        const edges: SegPlan['edges'] = [];
+        for (const f of filters) {
+          if (f.op !== 'range') continue;
+          const t = tries.get(f);
+          if (!t || !seg.meta.trie) {
+            rowRanges.push(f);
+            continue;
+          }
+          const parts = t.terms.map((x) => cur(x, 0, false)).filter((x): x is TermCursor => !!x);
+          required.push({ parts, qt: -1, scoring: false });
+          edges.push({ r: f, parts: t.edges.map((x) => cur(x, 0, false)).filter((x): x is TermCursor => !!x) });
+        }
         const phraseNot: TermCursor[][] = [];
         for (const t of parsed.exclude) {
           if (t.terms.length === 1) {
@@ -296,6 +321,8 @@ export class SegmentsIndex<D extends Doc = Doc> implements SearchIndex<D> {
           exclude,
           phraseNot,
           deletes: seg.deletes(),
+          rowRanges,
+          edges,
           jump,
           until,
         };
@@ -416,7 +443,7 @@ export class SegmentsIndex<D extends Doc = Doc> implements SearchIndex<D> {
 
     // ---- boosts: re-score the top `depth` candidates ----
     if (boosted && top.length) {
-      const rows = await this.loadRows(segs, top);
+      const rows = await this.loadRows(segs, top, boosted.fields);
       const rescored = top.map((e) => {
         const r = rows.get(e.o)!;
         const i = segs[e.o]!.iOf(e.d);
@@ -539,7 +566,7 @@ export class SegmentsIndex<D extends Doc = Doc> implements SearchIndex<D> {
     return out;
   }
 
-  private async loadRows(segs: SegmentReader[], es: readonly Entry[]) {
+  private async loadRows(segs: SegmentReader[], es: readonly Entry[], fields: string[]) {
     const by = new Map<number, number[]>();
     for (const e of es) {
       let l = by.get(e.o);
@@ -547,7 +574,17 @@ export class SegmentsIndex<D extends Doc = Doc> implements SearchIndex<D> {
       l.push(segs[e.o]!.iOf(e.d));
     }
     const out = new Map<number, Awaited<ReturnType<SegmentReader['rows']>>>();
-    await Promise.all([...by].map(async ([o, is]) => out.set(o, await segs[o]!.rows(is.sort((a, b) => a - b)))));
+    await Promise.all(
+      [...by].map(async ([o, is]) =>
+        out.set(
+          o,
+          await segs[o]!.rows(
+            is.sort((a, b) => a - b),
+            fields,
+          ),
+        ),
+      ),
+    );
     return out;
   }
 
@@ -557,7 +594,7 @@ export class SegmentsIndex<D extends Doc = Doc> implements SearchIndex<D> {
     for (const e of dense) out.set(`${e.o}:${e.d}`, segs[e.o]!.meta.stampMin + segs[e.o]!.iOf(e.d));
     const rest = es.filter((e) => !segs[e.o]!.meta.dense);
     if (rest.length) {
-      const rows = await this.loadRows(segs, rest);
+      const rows = await this.loadRows(segs, rest, ['_stamp']);
       for (const e of rest) {
         const seg = segs[e.o]!;
         out.set(`${e.o}:${e.d}`, seg.meta.stampMin + rows.get(e.o)!.stamp(seg.iOf(e.d)));
