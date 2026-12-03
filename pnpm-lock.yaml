@@ -105,6 +105,12 @@ importers:
         specifier: workspace:^
         version: link:../core
 
+  packages/backend-segments:
+    dependencies:
+      '@edge-search/core':
+        specifier: workspace:^
+        version: link:../core
+
   packages/backend-sharded:
     dependencies:
       '@edge-search/core':

@@ -1,0 +1,63 @@
+{
+  "name": "@edge-search/segments",
+  "version": "0.1.0",
+  "description": "edge-search backend for 100M+ documents: immutable index segments in R2, queried from Workers with ranged reads and bounded memory.",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "keywords": [
+    "search",
+    "full-text",
+    "cloudflare",
+    "workers",
+    "r2",
+    "segments",
+    "inverted-index",
+    "bm25"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/OWNER/edge-search.git",
+    "directory": "packages/backend-segments"
+  },
+  "bin": {
+    "es-segments": "./dist/node/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    },
+    "./node": {
+      "types": "./node/index.ts",
+      "default": "./node/index.ts"
+    }
+  },
+  "files": [
+    "dist",
+    "src",
+    "node",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "clean": "rm -rf dist"
+  },
+  "publishConfig": {
+    "access": "public",
+    "exports": {
+      ".": {
+        "types": "./dist/src/index.d.ts",
+        "default": "./dist/src/index.js"
+      },
+      "./node": {
+        "types": "./dist/node/index.d.ts",
+        "default": "./dist/node/index.js"
+      }
+    }
+  },
+  "dependencies": {
+    "@edge-search/core": "workspace:^"
+  }
+}
