@@ -26,6 +26,44 @@ describe('sqlite storage', () => {
     expect((await ix.search({ q: 'zebra' })).total).toBe(8);
   });
 
+  it('serializes one round trip at a time (bounded memory for large upserts)', async () => {
+    const db = new DatabaseSync(':memory:');
+    const driver = nodeDriver(db);
+    const events: string[] = [];
+    let maxTripBytes = 0;
+    const ix = new SqliteIndex<Product>({
+      driver: {
+        ...driver,
+        batch: (stmts) => {
+          const bytes = stmts.reduce(
+            (n, st) => n + (st.params ?? []).reduce<number>((m, p) => m + String(p).length, 0),
+            0,
+          );
+          if (stmts.some((st) => st.sql.startsWith('INSERT INTO'))) {
+            events.push('trip');
+            maxTripBytes = Math.max(maxTripBytes, bytes);
+          }
+          return driver.batch(stmts);
+        },
+      },
+      name: 'p',
+      schema,
+      batchDocs: 10,
+      batchBytes: 4000,
+      chunksPerTrip: 2,
+    });
+    await ix.count(); // create tables first
+    const tokens = (ix as unknown as { tokens: (d: unknown) => unknown }).tokens.bind(ix);
+    (ix as unknown as { tokens: (d: unknown) => unknown }).tokens = (d) => (events.push('doc'), tokens(d));
+    const many = Array.from({ length: 400 }, (_, i) => ({ ...products[i % products.length]!, id: `p${i}` }));
+    expect((await ix.upsert(many)).count).toBe(400);
+    expect(await ix.count()).toBe(400);
+    // trips are sent while later documents are still to be serialized, each ≤ chunksPerTrip × ~2 × batchBytes
+    expect(events.indexOf('trip')).toBeLessThan(events.lastIndexOf('doc'));
+    expect(events.filter((e) => e === 'trip').length).toBeGreaterThanOrEqual(20);
+    expect(maxTripBytes).toBeLessThan(2 * 2 * 4000 + 2000);
+  });
+
   it('rankWindow ranks only the most recent documents; sortScanLimit falls back to a window sort', async () => {
     const ix = make(new DatabaseSync(':memory:'), { rankWindow: 2 });
     await ix.upsert(products);

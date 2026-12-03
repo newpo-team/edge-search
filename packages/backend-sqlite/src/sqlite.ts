@@ -352,33 +352,6 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
     // Last write wins within one call.
     const byId = new Map<string, D>();
     for (const d of docs) byId.set(docId(this.resolved, d), d);
-    const chunks: Array<{ ids: string[]; a: string; b: string }> = [];
-    let ids: string[] = [];
-    let a: string[] = [];
-    let b: string[] = [];
-    let bytes = 0;
-    const flush = () => {
-      if (!ids.length) return;
-      chunks.push({ ids, a: `[${a.join(',')}]`, b: `[${b.join(',')}]` });
-      ids = [];
-      a = [];
-      b = [];
-      bytes = 0;
-    };
-    for (const [id, d] of byId) {
-      const t = this.tokens(d);
-      const ja = JSON.stringify({ i: id, b: this.body(d), s: sortFields.map((f) => sortValue(d[f])) });
-      const jb = JSON.stringify({ i: id, t: t.text, k: t.kw });
-      const size = ja.length + jb.length;
-      if (size > this.opts.batchBytes * 4)
-        throw new SearchError('too_large', `document ${id} is too large to index (${size} bytes)`);
-      if (ids.length && (bytes + size > this.opts.batchBytes || ids.length >= this.opts.batchDocs)) flush();
-      ids.push(id);
-      a.push(ja);
-      b.push(jb);
-      bytes += size;
-    }
-    flush();
     const sortSet = sortFields.map((f) => l.sortCols.get(f)!);
     const insertDocs =
       `INSERT INTO ${l.docs} (id, body${sortSet.map((c) => `, ${c}`).join('')}) ` +
@@ -391,20 +364,53 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
     const countNew = `UPDATE ${l.meta} SET value = value + (SELECT count(*) FROM json_each(?) j WHERE NOT EXISTS (SELECT 1 FROM ${l.docs} d WHERE d.id = j.value)) WHERE key = 'docs'`;
     let rowsWritten = 0;
     let rowsRead = 0;
-    for (let i = 0; i < chunks.length; i += this.opts.chunksPerTrip) {
-      const stmts: SqlStatement[] = [];
-      for (const c of chunks.slice(i, i + this.opts.chunksPerTrip)) {
-        stmts.push({ sql: countNew, params: [JSON.stringify(c.ids)] });
-        stmts.push({ sql: insertDocs, params: [c.a] });
-        stmts.push({ sql: insertFts, params: [c.b] });
-      }
-      stmts.push({ sql: `UPDATE ${l.meta} SET value = value + 1 WHERE key = 'version'` });
-      const res = await this.driver.batch(stmts);
+    // Serialize and send one round trip (chunksPerTrip chunks) at a time, so only one trip's JSON exists at once.
+    // (Trips were never one transaction together: a call that fails midway keeps the trips already sent.)
+    let trip: SqlStatement[] = [];
+    let chunks = 0;
+    const send = async () => {
+      if (!trip.length) return;
+      trip.push({ sql: `UPDATE ${l.meta} SET value = value + 1 WHERE key = 'version'` });
+      const res = await this.driver.batch(trip);
+      trip = [];
+      chunks = 0;
       for (const r of res) {
         rowsWritten += r.rowsWritten;
         rowsRead += r.rowsRead;
       }
+    };
+    let ids: string[] = [];
+    let a: string[] = [];
+    let b: string[] = [];
+    let bytes = 0;
+    const flush = async () => {
+      if (!ids.length) return;
+      trip.push(
+        { sql: countNew, params: [JSON.stringify(ids)] },
+        { sql: insertDocs, params: [`[${a.join(',')}]`] },
+        { sql: insertFts, params: [`[${b.join(',')}]`] },
+      );
+      ids = [];
+      a = [];
+      b = [];
+      bytes = 0;
+      if (++chunks >= this.opts.chunksPerTrip) await send();
+    };
+    for (const [id, d] of byId) {
+      const t = this.tokens(d);
+      const ja = JSON.stringify({ i: id, b: this.body(d), s: sortFields.map((f) => sortValue(d[f])) });
+      const jb = JSON.stringify({ i: id, t: t.text, k: t.kw });
+      const size = ja.length + jb.length;
+      if (size > this.opts.batchBytes * 4)
+        throw new SearchError('too_large', `document ${id} is too large to index (${size} bytes)`);
+      if (ids.length && (bytes + size > this.opts.batchBytes || ids.length >= this.opts.batchDocs)) await flush();
+      ids.push(id);
+      a.push(ja);
+      b.push(jb);
+      bytes += size;
     }
+    await flush();
+    await send();
     return { count: byId.size, rowsWritten, rowsRead };
   }
 
@@ -496,25 +502,36 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
       }
       for (let from = lo - 1; from < hi; from += chunk) {
         // one call per statement: a batch is one transaction, and D1 meters a 10 s window per database
-        const res: Awaited<ReturnType<typeof this.driver.batch>> = [];
-        for (const sql of sqls) res.push(...(await this.driver.batch([{ sql, params: [from, from + chunk] }])));
-        const rows = res.flatMap((r) => r.rows);
-        for (const r of res) total.rowsRead += r.rowsRead;
-        for (const row of rows) {
-          const f = fields[Number(String(row.k).slice(1))]!;
-          let m = counts.get(f);
-          if (!m) counts.set(f, (m = new Map()));
-          m.set(String(row.v), (m.get(String(row.v)) ?? 0) + Number(row.n));
-        }
+        // folded into the totals one result at a time (no copy of every chunk's rows)
+        for (const sql of sqls)
+          for (const r of await this.driver.batch([{ sql, params: [from, from + chunk] }])) {
+            total.rowsRead += r.rowsRead;
+            for (const row of r.rows) {
+              const f = fields[Number(String(row.k).slice(1))]!;
+              let m = counts.get(f);
+              if (!m) counts.set(f, (m = new Map()));
+              m.set(String(row.v), (m.get(String(row.v)) ?? 0) + Number(row.n));
+            }
+          }
       }
     }
-    const rows = [...counts].flatMap(([f, m]) => [...m].map(([v, n]) => [f, v, n]));
+    // Memory: the totals are one entry per distinct facet value (inherent to exact whole-index counts); the replace
+    // below is one atomic batch, so its 5,000-row parameters exist together, but no flattened copy of the totals does.
     const writes: SqlStatement[] = [{ sql: `DELETE FROM ${l.facets}` }];
-    for (let i = 0; i < rows.length; i += 5000)
+    let rows: Array<[string, string, number]> = [];
+    const insert = () => {
+      if (!rows.length) return;
       writes.push({
         sql: `INSERT INTO ${l.facets} (field, value, n) SELECT j.value ->> 0, j.value ->> 1, j.value ->> 2 FROM json_each(?) j`,
-        params: [JSON.stringify(rows.slice(i, i + 5000))],
+        params: [JSON.stringify(rows)],
       });
+      rows = [];
+    };
+    for (const [f, m] of counts) {
+      for (const [v, n] of m) if (rows.push([f, v, n]) >= 5000) insert();
+      counts.delete(f); // each field's map is garbage once serialized
+    }
+    insert();
     writes.push({
       sql: `INSERT OR REPLACE INTO ${l.meta} (key, value) VALUES ('facets_at', ?)`,
       params: [new Date().toISOString()],
