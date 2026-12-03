@@ -17,7 +17,8 @@
  *   POST /v1/indexes/:name/vectors/backfill {cursor?, maxDocs?, spaces?}  embed stored docs (admin key, hybrid)
  *   GET  /v1/indexes/:name/vectors/status                   Vectorize describe() per space (admin key, hybrid)
  *
- * Auth: `Authorization: Bearer <key>`. Keys come from the SEARCH_ADMIN_KEYS / SEARCH_KEYS secrets (comma-separated).
+ * Auth: `Authorization: Bearer <key>`. Keys come from the SEARCH_ADMIN_KEYS / SEARCH_KEYS secrets (comma-separated) and
+ * SEARCH_API_KEYS (scoped keys with rate limits, see auth.ts).
  * Errors: `{"error": {"code", "message"}}` with a 4xx / 5xx status.
  *
  * @module
@@ -37,8 +38,7 @@ import type { SearchWorkerConfig, SearchWorkerEnv } from './config.js';
 import { enqueue, exportIndex, ingestObject, listObjects, type QueueLike } from './ingest.js';
 import { currentKey, forget, openConfigured } from './open.js';
 import { backfillChunk, writeVectorStream, type BackfillOptions } from './vectors.js';
-
-type Role = 'admin' | 'search' | null;
+import { AuthError, authenticate, authorize, canSee, rateLimit, type Operation, type Principal } from './auth.js';
 
 const STATUS: Record<string, number> = {
   invalid_request: 400,
@@ -90,7 +90,7 @@ export async function handleHttp(
 }
 
 function toError(e: unknown): { status: number; code: string; message: string } {
-  if (e instanceof HttpError) return { status: e.status, code: e.code, message: e.message };
+  if (e instanceof HttpError || e instanceof AuthError) return { status: e.status, code: e.code, message: e.message };
   if (e instanceof SearchError) return { status: STATUS[e.code] ?? 500, code: e.code, message: e.message };
   return { status: 500, code: 'internal', message: 'internal error' };
 }
@@ -104,11 +104,15 @@ async function route(
 ): Promise<Response> {
   const path = url.pathname.replace(/\/+$/, '') || '/';
   if (path === '/health' || path === '/') return json({ ok: true, service: 'edge-search' });
-  const role = await authenticate(req, env);
+  const who = await authenticate(req, env);
+  // Scope check, then one count against the caller's rate limit.
+  const need = async (op: Operation, index?: string) => rateLimit(authorize(who, op, index), req, env, config);
   if (path === '/v1/indexes' && req.method === 'GET') {
-    need(role, 'search');
+    await need('read');
     return json({
-      indexes: Object.entries(config.indexes).map(([name, c]) => ({ name, backend: c.backend, schema: c.schema })),
+      indexes: Object.entries(config.indexes)
+        .filter(([name]) => canSee(who!, name))
+        .map(([name, c]) => ({ name, backend: c.backend, schema: c.schema })),
     });
   }
   const m = /^\/v1\/indexes\/([A-Za-z][A-Za-z0-9_]*)(\/.*)?$/.exec(path);
@@ -120,7 +124,8 @@ async function route(
   const open = () => openConfigured(env, name, ixConfig);
 
   if (rest === '/search') {
-    if (!ixConfig.public) need(role, 'search');
+    if (!ixConfig.public || (who && authorizes(who, name))) await need('read', name);
+    else await rateLimit(null, req, env, config); // anonymous search of a public index
     if (req.method === 'GET') {
       const sreq = searchFromQuery(url.searchParams);
       const ttl = ixConfig.cacheTtl ?? 0;
@@ -144,13 +149,13 @@ async function route(
 
   const doc = /^\/documents\/(.+)$/.exec(rest);
   if (doc && req.method === 'GET' && doc[1] !== 'delete') {
-    need(role, 'search');
+    await need('read', name);
     const [d] = await (await open()).index.get([decodeURIComponent(doc[1]!)]);
     if (!d) throw new HttpError(404, 'not_found', 'no such document');
     return json(d);
   }
 
-  need(role, 'admin');
+  await need(WRITE_ROUTES.has(rest) ? 'write' : 'admin', name);
   if (rest === '/documents' && req.method === 'POST') {
     const ix = await open();
     if (ixConfig.backend === 'memory')
@@ -234,41 +239,11 @@ function bucketOf(env: SearchWorkerEnv, config: SearchWorkerConfig): BlobStore {
   return b;
 }
 
-function need(role: Role, want: 'admin' | 'search') {
-  if (!role) throw new HttpError(401, 'unauthorized', 'missing or invalid API key');
-  if (want === 'admin' && role !== 'admin') throw new HttpError(403, 'forbidden', 'this key cannot write');
-}
+/** A key allowed to read this index is counted as itself on a public index too; other callers search anonymously. */
+/** Routes of the `write` operation; every other route past this point is `admin`. */
+const WRITE_ROUTES = new Set(['/documents', '/documents/delete', '/ingest', '/vectors', '/vectors/backfill']);
 
-async function sha256(s: string): Promise<Uint8Array> {
-  return new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)));
-}
-
-/** Constant-time comparison of a presented key against configured keys (hashes equalize lengths). */
-async function matches(presented: string, list: string | undefined): Promise<boolean> {
-  if (!list) return false;
-  const p = await sha256(presented);
-  let ok = false;
-  for (const k of list
-    .split(',')
-    .map((x) => x.trim())
-    .filter(Boolean)) {
-    const h = await sha256(k);
-    let diff = 0;
-    for (let i = 0; i < h.length; i++) diff |= h[i]! ^ p[i]!;
-    ok = ok || diff === 0;
-  }
-  return ok;
-}
-
-async function authenticate(req: Request, env: SearchWorkerEnv): Promise<Role> {
-  const h = req.headers.get('authorization') ?? '';
-  const m = /^Bearer\s+(.+)$/i.exec(h);
-  if (!m) return null;
-  const key = m[1]!.trim();
-  if (await matches(key, env.SEARCH_ADMIN_KEYS)) return 'admin';
-  if (await matches(key, env.SEARCH_KEYS)) return 'search';
-  return null;
-}
+const authorizes = (who: Principal, index: string) => who.ops.has('read') && canSee(who, index);
 
 function corsHeaders(req: Request, config: SearchWorkerConfig): Record<string, string> {
   const origin = req.headers.get('origin');

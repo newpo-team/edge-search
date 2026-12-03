@@ -62,6 +62,12 @@ All packages share one version.
 
 ### Added
 
+- Worker: scoped API keys in `SEARCH_API_KEYS` (JSON: `indexes`, `ops` read / write / admin, `key` or its `sha256`,
+  `rateLimit`), per-key rate limits through the Workers Rate Limiting binding (`rateLimits.keys` default,
+  `rateLimits.anonymous` per IP for public searches; 429 `rate_limited`). `SEARCH_ADMIN_KEYS` / `SEARCH_KEYS` work as
+  before. Index listings show only the key's indexes. New module `auth.ts` (exported: `authenticate`, `authorize`,
+  `rateLimit`).
+
 - Result grouping: `collapse: { field, depth? }` returns the best hit per value of a keyword field with
   `hit.group = { value, count }`; `total` and cursors count groups, `meta.matches` counts documents. Exact in memory;
   sqlite groups the first `depth` matches in result order in the same round trip (+360–815 rows read on D1 at 50k

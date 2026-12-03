@@ -21,6 +21,8 @@ import { backfillChunk, type BackfillOptions, type BackfillResult } from './vect
 
 export { SearchShard, type ShardSpec } from './shard.js';
 export { checkConfig } from './config.js';
+export { authenticate, authorize, rateLimit, AuthError } from './auth.js';
+export type { ApiKeySpec, Operation, Principal, RateLimiterLike } from './auth.js';
 export type * from './config.js';
 export { handleHttp, searchFromQuery, HttpError, type HttpContext } from './http.js';
 export {

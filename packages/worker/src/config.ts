@@ -111,6 +111,11 @@ export interface SearchWorkerConfig {
   maxBodyBytes?: number;
   /** Run `refreshTerms()` / `refreshStats()` for every sqlite index on the cron trigger (default true). */
   maintenanceOnCron?: boolean;
+  /**
+   * Workers Rate Limiting bindings (`ratelimits` in wrangler config): `keys` counts every API key without its own
+   * `rateLimit` (per key), `anonymous` counts searches of public indexes made without a key (per client IP).
+   */
+  rateLimits?: { keys?: string; anonymous?: string };
 }
 
 /** Environment the worker reads (beyond the bindings named in the config). */
@@ -119,6 +124,8 @@ export interface SearchWorkerEnv {
   SEARCH_ADMIN_KEYS?: string;
   /** Comma-separated search-only API keys. */
   SEARCH_KEYS?: string;
+  /** JSON array of scoped keys (indexes, operations, rate limit): see `ApiKeySpec`. */
+  SEARCH_API_KEYS?: string;
   /** JSON {@link SearchWorkerConfig} (used by the ready-made worker entry). */
   SEARCH_CONFIG?: string;
   [binding: string]: unknown;

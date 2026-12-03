@@ -4,6 +4,7 @@
 //   wrangler d1 create search-jobs-0 && wrangler d1 create search-jobs-1
 //   wrangler r2 bucket create search-data && wrangler queues create search-ingest
 //   wrangler secret put SEARCH_ADMIN_KEYS   (comma-separated)   wrangler secret put SEARCH_KEYS
+//   optional scoped keys: wrangler secret put SEARCH_API_KEYS   (JSON, see docs/worker.md)
 {
   "name": "edge-search",
   "main": "src/worker.ts",
@@ -22,11 +23,17 @@
   },
   "triggers": { "crons": ["17 * * * *"] },
   "limits": { "cpu_ms": 300000 },
+  // Rate limits for API keys (per key) and keyless public searches (per IP); period 10 or 60 s.
+  "ratelimits": [
+    { "name": "RL_KEYS", "namespace_id": "1001", "simple": { "limit": 100, "period": 60 } },
+    { "name": "RL_ANON", "namespace_id": "1002", "simple": { "limit": 30, "period": 10 } },
+  ],
   "vars": {
     "SEARCH_CONFIG": {
       "bucket": "DATA",
       "queue": "INGEST",
       "corsOrigins": ["https://example.com"],
+      "rateLimits": { "keys": "RL_KEYS", "anonymous": "RL_ANON" },
       "indexes": {
         "jobs": {
           "backend": "d1",

@@ -70,5 +70,5 @@ Known limits and trade-offs, by backend. Most are deliberate — each one keeps 
   loads through R2 as well.
 - `refreshStats()` holds one counter per distinct facet value; a facet over millions of distinct values (ids, URLs)
   costs memory proportional to them — facet on bounded fields.
-- No per-key index scoping or rate limiting yet (put the worker behind Cloudflare rate limiting rules if exposed
-  publicly).
+- Rate limits are Cloudflare's Rate Limiting binding: per location, eventually consistent, 10 or 60 s periods —
+  approximate abuse protection, not exact quotas. Anonymous limits key on the client IP.
