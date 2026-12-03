@@ -24,8 +24,13 @@ export interface TextOptions {
    * `false` keeps every word.
    */
   stopWords?: readonly string[] | false;
-  /** Light English plural stemming (`agents → agent`, `companies → company`). Default true. */
-  stemming?: boolean;
+  /**
+   * English stemming. `true` (default): light plural folding only (`agents → agent`, `companies → company`).
+   * `'porter'`: the Porter stemmer (`running → run`, `engineering → engin`) — more recall across word forms, less
+   * precision (`engineer` and `engineering` meet, `university` and `universe` too); typo budgets and "did you mean"
+   * apply to stems. `false`: none.
+   */
+  stemming?: boolean | 'porter';
   /**
    * How runs of Chinese / Japanese / Thai / Lao / Khmer / Myanmar text (written without spaces) are split:
    * `'words'` (default) uses `Intl.Segmenter` dictionary segmentation; `'bigrams'` indexes overlapping character pairs

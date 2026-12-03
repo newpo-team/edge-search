@@ -5,6 +5,7 @@
  *
  * @module
  */
+import { stemmer as porterStemmer } from 'stemmer';
 import type { TextOptions } from './types.js';
 
 /** The default stop-word list: very common English function words. */
@@ -32,6 +33,14 @@ export function stem(w: string): string {
   if (/(ss|us|is)$/.test(w)) return w;
   if (w.endsWith('s') && /^[a-z]+$/.test(w)) return w.slice(0, -1);
   return w;
+}
+
+/**
+ * Porter stemming (the `stemmer` package, MIT) for lower-case ASCII words; words with digits or other letters are
+ * kept as they are.
+ */
+export function porterStem(w: string): string {
+  return /^[a-z]+$/.test(w) ? porterStemmer(w) : w;
 }
 
 /** A word found in a text: its position in the source and the index term it maps to (null for a stop word). */
@@ -91,7 +100,8 @@ export interface Analyzer {
 export function createAnalyzer(options: TextOptions = {}): Analyzer {
   const stopList = options.stopWords === false ? [] : (options.stopWords ?? DEFAULT_STOP_WORDS);
   const stop = new Set(stopList.map((w) => normalize(w)));
-  const stemming = options.stemming !== false;
+  const stemming: boolean | 'porter' = options.stemming === 'porter' ? 'porter' : options.stemming !== false;
+  const stemFn = stemming === 'porter' ? porterStem : stemming ? stem : null;
   const cjk = options.cjk ?? 'words';
   const syn = new Map<string, readonly string[]>();
   const resolved = {
@@ -103,7 +113,7 @@ export function createAnalyzer(options: TextOptions = {}): Analyzer {
 
   const term = (token: string): string | null => {
     if (!token || stop.has(token)) return null;
-    return stemming ? stem(token) : token;
+    return stemFn ? stemFn(token) : token;
   };
   for (const [k, alts] of Object.entries(options.synonyms ?? {})) {
     const key = term(normalize(k));
