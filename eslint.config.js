@@ -9,6 +9,7 @@ export default tseslint.config(
       '**/node_modules/**',
       '**/.wrangler/**',
       'bench/.local/**',
+      'bench/segments/.dist/**',
       'bench/results/**',
       'coverage/**',
     ],
