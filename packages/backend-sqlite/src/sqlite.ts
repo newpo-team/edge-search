@@ -760,11 +760,13 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
       }
     }
     let out = plan.read(res);
+    let lastRes = res; // results of the statements `out` was read from
     // Nothing matches every word: fall back to documents matching any of them (ranked by BM25).
     if (out.total === 0 && parsed.include.length > 1 && ctx.mode === 'and') {
       ctx.mode = 'or';
       plan = this.plan(ctx, exp);
-      out = plan.read(await run(plan.statements));
+      lastRes = await run(plan.statements);
+      out = plan.read(lastRes);
     }
     // rankWindow: a narrow query (≤ window matches) with matches below the floor, or a broad query whose window couldn't
     // fill the page (its matches are mostly older): rank every match instead of returning a short page while `total`
@@ -773,9 +775,12 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
       out.fullRankNeeded ||
       (out.rankWindowed && !ctx.after && out.rows.length < ctx.limit && ctx.offset + out.rows.length < out.total)
     ) {
+      // Counts and facets don't depend on the ranking: re-run only the hits statement.
       ctx.fullRank = true;
       plan = this.plan(ctx, exp);
-      out = plan.read(await run(plan.statements));
+      lastRes = [...lastRes];
+      lastRes[plan.hitsAt] = (await run([plan.statements[plan.hitsAt]!]))[0]!;
+      out = plan.read(lastRes);
     }
     // A broad sorted query: the window held only part of the matches. Sort all of them when affordable;
     // otherwise keep the window's order (approximate: the most recent matches, sorted).
@@ -1409,7 +1414,7 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
         fullRankNeeded: belowFloor,
       };
     };
-    return { statements: stmts, read };
+    return { statements: stmts, read, hitsAt: at.hits };
   }
 
   /**
@@ -1805,6 +1810,8 @@ interface PlanResult {
 
 interface Plan {
   statements: SqlStatement[];
+  /** Index of the hits statement (the other statements don't depend on `fullRank`). */
+  hitsAt: number;
   read: (res: SqlResult[]) => PlanResult;
 }
 
