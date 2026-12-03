@@ -226,22 +226,34 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
 
   // ---------------------------------------------------------------------------------------------------- schema ----
 
+  /**
+   * One statement on an existing index whose schema and indexes are unchanged (the common cold start): reads the
+   * format, fingerprint and the list of sort indexes already created. Creates the tables when they don't exist,
+   * migrates on a schema change, and creates sort indexes only when the stored list differs.
+   */
   private async init(): Promise<void> {
     const l = this.layout;
-    const [probe] = await this.driver.batch([
-      { sql: `SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`, params: [l.meta] },
-    ]);
-    if (!probe!.rows.length) {
+    let meta: Map<string, unknown>;
+    try {
+      const [r] = await this.driver.batch([
+        { sql: `SELECT key, value FROM ${l.meta} WHERE key IN ('format', 'fingerprint', 'schema', 'indexes')` },
+      ]);
+      meta = new Map(r!.rows.map((x) => [String(x.key), x.value]));
+    } catch (e) {
+      if (!/no such table/i.test(String((e as Error)?.message ?? e))) throw e;
+      meta = new Map();
+    }
+    if (!meta.has('fingerprint')) {
       await this.driver.batch([
         ...createStatements(l, this.opts),
         {
           sql: `INSERT OR IGNORE INTO ${l.meta} (key, value) VALUES ('format', ?), ('fingerprint', ?), ('schema', ?), ('docs', 0), ('version', 0)`,
           params: [FORMAT, this.resolved.fingerprint, JSON.stringify(this.describe())],
         },
+        this.indexesStatement(),
       ]);
       return;
     }
-    const meta = await this.meta();
     let format = Number(meta.get('format') ?? 1);
     if (format > FORMAT)
       throw new SearchError('schema_mismatch', `index ${this.name} uses storage format ${format}; upgrade edge-search`);
@@ -252,10 +264,20 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
       await this.driver.batch([{ sql: `UPDATE ${l.meta} SET value = ? WHERE key = 'format'`, params: [format] }]);
     }
     if (meta.get('fingerprint') !== this.resolved.fingerprint) await this.migrateSchema(meta);
-    else if (this.opts.indexSortable !== false) {
-      // Indexes requested after creation: cheap to add, idempotent.
-      await this.driver.batch([...l.indexed].map((f) => indexStatement(l, f)));
+    else {
+      const have = parseList(meta.get('indexes'));
+      // Indexes requested after creation (or created before the list was recorded): cheap, idempotent.
+      if ([...l.indexed].some((f) => !have.includes(f)))
+        await this.driver.batch([...[...l.indexed].map((f) => indexStatement(l, f)), this.indexesStatement(have)]);
     }
+  }
+
+  /** Records the sort indexes that exist (`_meta.indexes`): those created by this object plus `have`. */
+  private indexesStatement(have: string[] = []): SqlStatement {
+    return {
+      sql: `INSERT OR REPLACE INTO ${this.layout.meta} (key, value) VALUES ('indexes', ?)`,
+      params: [JSON.stringify([...new Set([...have, ...this.layout.indexed])].sort())],
+    };
   }
 
   private describe() {
@@ -291,7 +313,8 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
       stmts.push({ sql: `UPDATE ${l.docs} SET ${col} = body ->> ${jsonPath(field)}` });
     }
     for (const f of l.indexed) stmts.push(indexStatement(l, f));
-    if (stmts.length) await this.driver.batch(stmts);
+    stmts.push(this.indexesStatement());
+    await this.driver.batch(stmts);
     if (needsReindex) {
       if (this.opts.onSchemaChange !== 'reindex')
         throw new SearchError(
@@ -1669,6 +1692,16 @@ function groupExpr(field: string): string {
 
 /** Safety bound on first-letter typo candidates per statement (rows read), like the live-vocabulary scan's. */
 const CROSS_CAP = 20_000;
+
+/** A JSON string array stored in `_meta`, or [] (missing / malformed). */
+function parseList(v: unknown): string[] {
+  try {
+    const x: unknown = JSON.parse(String(v ?? '[]'));
+    return Array.isArray(x) ? x.map(String) : [];
+  } catch {
+    return [];
+  }
+}
 
 /** Most SELECTs one compound statement may hold on D1 (its SQLITE_MAX_COMPOUND_SELECT is 5). */
 const COMPOUND_MAX = 4;

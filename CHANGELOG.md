@@ -87,6 +87,9 @@ All packages share one version.
 - sqlite: a search sends one statement fewer: the data version, document count and `facets_at` are read as scalar
   columns of the window statement instead of a separate `_meta` statement (it stays a statement of its own only when
   there is no window statement). A search was already one round trip in the common case.
+- sqlite: opening an existing index (a cold isolate) costs one statement instead of three sequential round trips
+  (`sqlite_master` probe, full `_meta` read, `CREATE INDEX IF NOT EXISTS` per sort index). The sort indexes that exist
+  are recorded in `_meta.indexes`; `CREATE INDEX` runs only when an index is missing from that list.
 - **Streaming I/O everywhere in Workers** (128 MB isolates): no path reads or writes a whole object or body into
   memory any more. See the [memory budget](docs/architecture.md#memory-budget).
   - Memory snapshots use **format v3**, gzipped NDJSON streamed both ways (header, one line per document, posting
