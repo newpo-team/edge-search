@@ -214,44 +214,62 @@ export class PageReader {
       if (inflight) pending.set(p, inflight);
       else missing.push(p);
     }
-    if (missing.length && this.o.cache) {
-      const found = await Promise.all(
-        missing.map(async (p) => {
-          try {
-            const r = await this.o.cache!.match(this.cacheUrl(key, p));
-            return r ? new Uint8Array(await r.arrayBuffer()) : null;
-          } catch {
-            return null;
-          }
-        }),
-      );
-      const still: number[] = [];
-      missing.forEach((p, i) => {
-        const b = found[i];
-        if (b) {
-          this.stats.cacheHits++;
-          this.o.shared?.set(this.sharedKey(`${key}#${p}`), b);
-          pending.set(p, Promise.resolve(b));
-        } else still.push(p);
-      });
-      missing = still;
+    // Register every missing page as in flight before any await, so concurrent readers share one fetch.
+    const settle = new Map<number, { resolve: (b: Uint8Array) => void; reject: (e: unknown) => void }>();
+    for (const p of missing) {
+      const k = `${key}#${p}`;
+      const pr = new Promise<Uint8Array>((resolve, reject) => settle.set(p, { resolve, reject }));
+      pr.catch(() => undefined);
+      this.loading.set(k, pr);
+      pending.set(p, pr);
     }
-    // Coalesce runs of adjacent missing pages into GETs of at most maxGet bytes.
-    const perGet = Math.max(1, Math.floor(this.maxGet / this.pageSize));
-    const size = this.sizeOf(key);
-    let i = 0;
-    while (i < missing.length) {
-      let j = i;
-      while (j + 1 < missing.length && missing[j + 1] === missing[j]! + 1 && j + 1 - i < perGet) j++;
-      const from = missing[i]!;
-      const to = missing[j]!;
-      const run = this.fetchRun(key, from, to, size);
-      for (let p = from; p <= to; p++) {
-        const pr = run.then((pages) => pages[p - from]!);
-        this.loading.set(`${key}#${p}`, pr);
-        pending.set(p, pr);
+    try {
+      if (missing.length && this.o.cache) {
+        const found = await Promise.all(
+          missing.map(async (p) => {
+            try {
+              const r = await this.o.cache!.match(this.cacheUrl(key, p));
+              return r ? new Uint8Array(await r.arrayBuffer()) : null;
+            } catch {
+              return null;
+            }
+          }),
+        );
+        const still: number[] = [];
+        missing.forEach((p, i) => {
+          const b = found[i];
+          if (b) {
+            this.stats.cacheHits++;
+            this.o.shared?.set(this.sharedKey(`${key}#${p}`), b);
+            this.loading.delete(`${key}#${p}`);
+            settle.get(p)!.resolve(b);
+          } else still.push(p);
+        });
+        missing = still;
       }
-      i = j + 1;
+      // Coalesce runs of adjacent missing pages into GETs of at most maxGet bytes.
+      const perGet = Math.max(1, Math.floor(this.maxGet / this.pageSize));
+      const size = this.sizeOf(key);
+      const runs: Promise<void>[] = [];
+      let i = 0;
+      while (i < missing.length) {
+        let j = i;
+        while (j + 1 < missing.length && missing[j + 1] === missing[j]! + 1 && j + 1 - i < perGet) j++;
+        const from = missing[i]!;
+        const to = missing[j]!;
+        runs.push(
+          this.fetchRun(key, from, to, size).then(
+            (pages) => pages.forEach((b, x) => settle.get(from + x)!.resolve(b)),
+            (e: unknown) => {
+              for (let p = from; p <= to; p++) settle.get(p)!.reject(e);
+            },
+          ),
+        );
+        i = j + 1;
+      }
+      await Promise.all(runs);
+    } catch (e) {
+      for (const s2 of settle.values()) s2.reject(e);
     }
     if (pending.size) {
       const ps = [...pending];

@@ -8,6 +8,7 @@
     "@edge-search/memory": "workspace:^",
     "@edge-search/sqlite": "workspace:^",
     "@edge-search/sharded": "workspace:^",
-    "@edge-search/hybrid": "workspace:^"
+    "@edge-search/hybrid": "workspace:^",
+    "@edge-search/segments": "workspace:^"
   }
 }

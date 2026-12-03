@@ -83,8 +83,9 @@ export class DictWriter {
   }
 
   /** Writes the interior levels; returns the root node location and the number of levels. */
-  async finish(): Promise<{ root: [number, number]; levels: number; terms: number }> {
+  async finish(): Promise<{ root: [number, number]; levels: number; terms: number; interior: [number, number] }> {
     await this.flushLeaf();
+    const interiorStart = this.pos;
     if (!this.children.length) {
       // Empty dictionary: one empty leaf.
       this.first = '';
@@ -97,7 +98,7 @@ export class DictWriter {
       const node = head.finish();
       new DataView(node.buffer).setUint32(0, node.length, true);
       await this.sink(node);
-      return { root: [this.pos, node.length], levels: 1, terms: 0 };
+      return { root: [this.pos, node.length], levels: 1, terms: 0, interior: [this.pos, this.pos + node.length] };
     }
     let level = this.children;
     let levels = 1;
@@ -134,7 +135,13 @@ export class DictWriter {
       level = next;
       levels++;
     }
-    return { root: [level[0]!.off, level[0]!.len], levels, terms: this.terms };
+    const root = level[0]!;
+    return {
+      root: [root.off, root.len],
+      levels,
+      terms: this.terms,
+      interior: [interiorStart, Math.max(this.pos, root.off + root.len)],
+    };
   }
 }
 
@@ -184,6 +191,12 @@ export class DictReader {
     private readonly root: [number, number],
     private readonly size: number,
   ) {}
+
+  /** Reads every interior node in one ranged read (they are contiguous after the leaves), so lookups need one leaf read. */
+  async warm(interior: [number, number] | undefined): Promise<void> {
+    if (!interior || interior[1] - interior[0] > this.pages.budget / 8) return;
+    await this.pages.prefetch(this.key, interior[0], interior[1]);
+  }
 
   private async node(off: number, len: number): Promise<Leaf | Interior> {
     return parseNode(await this.pages.read(this.key, off, off + len), off);

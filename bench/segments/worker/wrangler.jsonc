@@ -1,0 +1,10 @@
+// Segments benchmark Worker. Names default to es-bench-segments; override with
+//   wrangler deploy --name <worker> (and edit bucket_name) — see bench/segments/README.md. Delete everything after.
+{
+  "name": "es-bench-segments",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "limits": { "cpu_ms": 300000 },
+  "observability": { "enabled": false },
+  "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "es-bench-segments" }],
+}

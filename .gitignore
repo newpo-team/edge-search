@@ -11,3 +11,4 @@ bench/results/raw/
 *.sqlite-*
 .DS_Store
 packs/
+bench/segments/.dist/

@@ -68,7 +68,8 @@ export interface SegmentMeta {
   weights: number[];
   /** Object sizes in bytes, by object name (`post`, `dict`, …). */
   sizes: Record<string, number>;
-  dict: { root: [number, number]; levels: number; terms: number };
+  /** Root node, levels, term count, and the byte range of the interior nodes (prefetched together). */
+  dict: { root: [number, number]; levels: number; terms: number; interior?: [number, number] };
   /** Row layout: bytes per row and fields. Facet slots: high bit clear = value ordinal + 1, set = offset into fm.<n>. */
   rows: { stride: number; fields: RowField[] };
   /** Numeric fields with zone maps, in entry order (each entry: min f64, max f64). `_stamp` is always first. */
