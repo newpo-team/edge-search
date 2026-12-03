@@ -6,7 +6,7 @@
  * @module
  */
 import type { BlobStore, Doc, SearchSchema } from '@edge-search/core';
-import { loadSnapshot, MemoryIndex } from './memory.js';
+import { loadIndex, MemoryIndex } from './memory.js';
 
 export interface MemoryOpenOptions<D extends Doc> {
   /** The data version (e.g. a counter bumped on every write). A different version = a different snapshot. */
@@ -35,8 +35,8 @@ export async function openMemoryIndex<D extends Doc>(
   const p = (async () => {
     if (opts.store) {
       try {
-        const snap = await loadSnapshot<D>(opts.store, name, version);
-        if (snap) return MemoryIndex.fromSnapshot(schema, snap, opts.store);
+        const loaded = await loadIndex<D>(opts.store, name, version, schema);
+        if (loaded) return loaded;
       } catch (e) {
         warn('edge-search: snapshot unusable, rebuilding', name, version, String(e));
       }

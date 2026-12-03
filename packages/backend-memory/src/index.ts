@@ -3,6 +3,14 @@
  *
  * @packageDocumentation
  */
-export { MemoryIndex, loadSnapshot, snapshotKey, suggest, type MemorySnapshot } from './memory.js';
+export {
+  MemoryIndex,
+  loadIndex,
+  loadSnapshot,
+  snapshotKey,
+  suggest,
+  type MemorySnapshot,
+  type SnapshotHeader,
+} from './memory.js';
 export { openMemoryIndex, openMemoryIndex as openIndex, closeAll, type MemoryOpenOptions } from './open.js';
-export { Engine, type SerializedEngine } from './engine.js';
+export { Engine, type EngineParts, type SerializedEngine } from './engine.js';
