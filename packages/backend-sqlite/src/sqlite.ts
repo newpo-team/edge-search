@@ -620,7 +620,8 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
 
   /**
    * Rebuilds the typo-candidate vocabulary from the index (terms in ≥ `minDocs` documents, text columns only).
-   * Reads one row per distinct term and column; writes one row per kept term.
+   * Incremental: rewrites only terms that appeared, vanished or whose document count moved by more than 25%. Reads
+   * about two rows per distinct term and column; writes rows for changed terms only.
    */
   async refreshTerms(minDocs = 2): Promise<{ terms: number; rowsRead: number; rowsWritten: number }> {
     await this.ready();
@@ -633,12 +634,23 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
       const where = hi === null ? 'term >= ?' : 'term >= ? AND term < ?';
       const leadWhere = hi === null ? 'lead >= ?' : 'lead >= ? AND lead < ?';
       const bounds = hi === null ? [lo] : [lo, hi];
+      // Incremental: only terms that appeared, disappeared or whose document count moved by more than 25% are
+      // rewritten (df only breaks ties between equally close corrections). Rows written ≈ changed terms, not all.
+      const fresh =
+        `SELECT term, max(doc) AS df FROM ${l.vcol} WHERE ${where} AND col != 'kw' AND length(term) >= 4 ` +
+        `GROUP BY term HAVING max(doc) >= ?`;
       const res = await this.driver.batch([
-        { sql: `DELETE FROM ${l.terms} WHERE ${leadWhere}`, params: bounds },
         {
           sql:
-            `INSERT INTO ${l.terms} (lead, len, term, df, lead2) SELECT substr(term, 1, 1), length(term), term, max(doc), substr(term, 2, 1) FROM ${l.vcol} ` +
-            `WHERE ${where} AND col != 'kw' AND length(term) >= 4 GROUP BY term HAVING max(doc) >= ?`,
+            `DELETE FROM ${l.terms} WHERE ${leadWhere} AND NOT EXISTS (SELECT 1 FROM (${fresh}) n ` +
+            `WHERE n.term = ${l.terms}.term AND n.df * 4 >= ${l.terms}.df * 3 AND n.df * 4 <= ${l.terms}.df * 5 ` +
+            `AND ${l.terms}.lead2 IS NOT NULL)`,
+          params: [...bounds, ...bounds, minDocs],
+        },
+        {
+          sql:
+            `INSERT OR IGNORE INTO ${l.terms} (lead, len, term, df, lead2) ` +
+            `SELECT substr(term, 1, 1), length(term), term, df, substr(term, 2, 1) FROM (${fresh})`,
           params: [...bounds, minDocs],
         },
       ]);
