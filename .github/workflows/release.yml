@@ -12,6 +12,8 @@ permissions:
 jobs:
   publish:
     runs-on: ubuntu-latest
+    env:
+      NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -30,9 +32,15 @@ jobs:
           for p in packages/*/package.json; do
             test "$(node -p "require('./$p').version")" = "$v" || { echo "$p is not $v"; exit 1; }
           done
-      - run: pnpm -r --filter './packages/*' publish --access public --no-git-checks --provenance
+      - name: Publish to npm (only when an NPM_TOKEN secret exists)
+        if: env.NPM_TOKEN != ''
+        run: pnpm -r --filter './packages/*' publish --access public --no-git-checks --provenance
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      - run: bash scripts/release-pack.sh
       - uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
+          files: |
+            packs/*.tgz
+            packs/SHA256SUMS

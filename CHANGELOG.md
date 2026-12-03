@@ -6,6 +6,8 @@ All packages share one version.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-03
+
 ### Fixed
 
 - Cursor paging of boosted queries repeated (or skipped) hits across pages when the recency origin defaulted to
@@ -29,6 +31,8 @@ All packages share one version.
 
 ### Changed
 
+- Internal consumers install pinned release tarballs (`pnpm release:pack`, `scripts/update-edge-search.sh`, see
+  [docs/releasing.md](docs/releasing.md)); the release workflow attaches them to the GitHub release.
 - Scores keep 10 significant digits instead of 6 decimals (FTS5 clamps the IDF of very common terms to 1e-6, which
   made some scores round to 0).
 - Contract test schema gains `updated`, `stars`, `lat`, `lng` fields.
@@ -62,5 +66,6 @@ First release.
 - `filters` accept `{ any }`, `{ all }`, `{ not }` and ranges besides arrays (arrays still mean "all of").
 - Memory snapshots use format v2 (older snapshots are rebuilt from the source automatically).
 
-[Unreleased]: https://github.com/OWNER/edge-search/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/OWNER/edge-search/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/OWNER/edge-search/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/OWNER/edge-search/releases/tag/v0.1.0
