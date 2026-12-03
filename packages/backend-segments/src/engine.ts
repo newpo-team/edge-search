@@ -99,6 +99,11 @@ export interface SegResult {
   facetCounted: number;
   facets: Array<Map<string, number>>;
   sortExact: boolean;
+  /** Ranges examined / skipped by block-max bounds (superblock or block) / skipped by zone maps; candidates dropped by MaxScore. */
+  ranges: number;
+  skipped: number;
+  zoneSkipped: number;
+  dropped: number;
 }
 
 export interface EngineResult {
@@ -232,6 +237,10 @@ async function runSegment(
     facetCounted: 0,
     facets: needs.facets.map(() => new Map()),
     sortExact: true,
+    ranges: 0,
+    skipped: 0,
+    zoneSkipped: 0,
+    dropped: 0,
   };
   if (!n) {
     res.complete = true;
@@ -319,6 +328,7 @@ async function runSegment(
         }
         if (sFirst === Infinity) break;
         if (sFirst <= sLast && !mayEnter(await rangeBound(sFirst, sLast, sUb), sFirst)) {
+          res.skipped++;
           lo = sLast + 1;
           continue;
         }
@@ -341,6 +351,7 @@ async function runSegment(
       if (lo > p.until) break;
       for (const a of ats) if (a.first <= hi) leadUb += a.ub;
       if (pruning && !mayEnter(await rangeBound(lo, hi, leadUb), lo)) {
+        res.skipped++;
         lo = hi + 1;
         continue;
       }
@@ -374,6 +385,7 @@ async function runSegment(
         }
       }
       if (!any) {
+        res.zoneSkipped++;
         lo = hi + 1;
         continue;
       }
@@ -382,6 +394,7 @@ async function runSegment(
         if (typeof wv === 'number') {
           const desc = needs.sort[0]!.dir === 'desc';
           if (desc ? best < wv : best > wv) {
+            res.zoneSkipped++;
             lo = hi + 1;
             continue;
           }
@@ -396,6 +409,7 @@ async function runSegment(
       }
     }
 
+    res.ranges++;
     // ---- candidates from the lead ----
     let cd: number[];
     let cs: number[];
@@ -449,7 +463,9 @@ async function runSegment(
         for (const x of others) if (x.scoring && cost(x) >= cost(c)) for (const t of x.parts) rest += t.max;
         const f = new Uint8Array(cd.length);
         for (let k = 0; k < cd.length; k++) f[k] = mayEnter(cs[k]! + rest, cd[k]!) ? 1 : 0;
+        const before = cd.length;
         keep(f, 1);
+        res.dropped += before - cd.length;
         if (!cd.length) break;
       }
       const hit = new Uint8Array(cd.length);

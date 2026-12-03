@@ -95,6 +95,8 @@ export interface PageStats {
 export class PageReader {
   readonly pageSize: number;
   readonly budget: number;
+  /** Bytes a sequential posting walk reads ahead (set per query from the number of open term cursors). */
+  readahead: number;
   private readonly maxGet: number;
   private readonly pages = new Map<string, Uint8Array>();
   private readonly loading = new Map<string, Promise<Uint8Array>>();
@@ -118,6 +120,7 @@ export class PageReader {
     this.pageSize = o.pageSize ?? 64 << 10;
     this.budget = Math.max(this.pageSize * 4, o.budget ?? 8 << 20);
     this.maxGet = Math.max(this.pageSize, o.maxGet ?? 1 << 20);
+    this.readahead = this.pageSize;
   }
 
   /** Records `delta` bytes of decoded data held (negative to release), for the memory bound. */
@@ -149,6 +152,55 @@ export class PageReader {
       out.set(page.subarray(from - p * P, to - p * P), from - start);
     }
     return out;
+  }
+
+  /**
+   * Bytes `[start, end)` with one exact ranged GET (no page alignment) — for scattered small reads such as stored
+   * blocks, where a whole page would mostly be wasted. Cached under the exact range.
+   */
+  async readExact(key: string, start: number, end: number): Promise<Uint8Array> {
+    if (end - start > this.budget / 2)
+      throw new SearchError('too_large', `read of ${end - start} bytes exceeds the budget`);
+    const k = `${key}@${start}-${end}`;
+    const mine = this.pages.get(k);
+    if (mine) {
+      this.stats.hits++;
+      return mine;
+    }
+    const shared = this.o.shared?.get(this.sharedKey(k));
+    if (shared) {
+      this.stats.sharedHits++;
+      this.hold(k, shared);
+      return shared;
+    }
+    const url = `${this.cacheUrl(key, 0)}&r=${start}-${end}`;
+    if (this.o.cache) {
+      try {
+        const r = await this.o.cache.match(url);
+        if (r) {
+          const b = new Uint8Array(await r.arrayBuffer());
+          this.stats.cacheHits++;
+          this.hold(k, b);
+          this.o.shared?.set(this.sharedKey(k), b);
+          return b;
+        }
+      } catch {
+        // cache miss
+      }
+    }
+    const b = await this.store.read(key, start, end - start);
+    this.stats.gets++;
+    this.stats.bytes += b.length;
+    this.hold(k, b);
+    this.evict(new Set([k]));
+    this.o.shared?.set(this.sharedKey(k), b);
+    if (this.o.cache) {
+      const put = this.o.cache
+        .put(url, new Response(b as BodyInit, { headers: { 'cache-control': 'public, max-age=31536000, immutable' } }))
+        .catch(() => undefined);
+      if (this.o.waitUntil) this.o.waitUntil(put);
+    }
+    return b;
   }
 
   /** Fetches pages ahead of use (no-op for pages already held). */

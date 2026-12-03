@@ -24,7 +24,7 @@ image = (
 app = modal.App(APP, image=image)
 
 
-@app.function(cpu=2.0, memory=8192, timeout=3 * 3600, max_containers=16, ephemeral_disk=64 * 1024)
+@app.function(cpu=2.0, memory=8192, timeout=3 * 3600, max_containers=16)
 def build_slice(url: str, token: str, index: str, seed: int, start: int, count: int, segment_docs: int) -> list:
     import subprocess
 
@@ -37,7 +37,7 @@ def build_slice(url: str, token: str, index: str, seed: int, start: int, count: 
 
 @app.local_entrypoint()
 def main(index: str, total: int, slices: int, seed: int = 1, segment_docs: int = 0):
-    url = os.environ["ES_BENCH_URL"]
+    url = os.environ["ES_BENCH_URL"].rstrip("/") + "/store"
     token = os.environ["ES_STORE_TOKEN"]
     per = total // slices
     args = [(url, token, index, seed, k * per, per if k < slices - 1 else total - k * per, segment_docs or per)
