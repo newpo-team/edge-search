@@ -17,6 +17,7 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "relevance": "tsx bench/relevance/run.ts",
+    "relevance:hybrid": "tsx bench/relevance/hybrid.ts",
     "check": "pnpm typecheck && pnpm lint && pnpm format:check && pnpm test",
     "release:pack": "bash scripts/release-pack.sh"
   },
