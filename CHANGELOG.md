@@ -90,6 +90,10 @@ All packages share one version.
 - sqlite: opening an existing index (a cold isolate) costs one statement instead of three sequential round trips
   (`sqlite_master` probe, full `_meta` read, `CREATE INDEX IF NOT EXISTS` per sort index). The sort indexes that exist
   are recorded in `_meta.indexes`; `CREATE INDEX` runs only when an index is missing from that list.
+- sharded: a shard that fails fast is retried once while at least half of its `timeoutMs` is left;
+  `meta.shards[i]` says `timedOut` / `retried`; a search in which every shard failed throws `backend_error` instead
+  of returning an empty `partial` response. A slow shard on a cursor page already gave partial results (regression
+  test added); the shard resumes from its own cursor on the next page.
 - **Streaming I/O everywhere in Workers** (128 MB isolates): no path reads or writes a whole object or body into
   memory any more. See the [memory budget](docs/architecture.md#memory-budget).
   - Memory snapshots use **format v3**, gzipped NDJSON streamed both ways (header, one line per document, posting

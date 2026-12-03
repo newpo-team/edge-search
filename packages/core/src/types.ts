@@ -255,6 +255,10 @@ export interface ShardStatus {
   ok: boolean;
   took: number;
   error?: string;
+  /** The shard did not answer within `timeoutMs`. */
+  timedOut?: boolean;
+  /** The first attempt failed fast and the shard was asked again (see `ok` for the outcome). */
+  retried?: boolean;
 }
 
 export interface SearchResponse<D extends Doc = Doc> {

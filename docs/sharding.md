@@ -23,8 +23,12 @@ Each search goes to every shard in parallel:
   clips are spread by id hash) merge into the best hit with counts summed. Counts are exact only when every shard
   returned all its groups; paging re-reads earlier groups per shard;
 - disjunctive facets are computed per shard and summed like other facets;
-- a shard that throws or exceeds `timeoutMs` (default 5 s) is skipped: `partial: true`, `meta.shards[i].error`.
-  `allowPartial: false` throws instead. Validation errors are thrown before any shard is called.
+- a shard that throws or exceeds `timeoutMs` (default 5 s) is skipped: `partial: true`, `meta.shards[i].error`
+  (`timedOut: true` for a timeout). A shard that fails fast (an overloaded or briefly unreachable database) is asked
+  once more while at least half of its `timeoutMs` is left (`retried: true`). `allowPartial: false` throws instead,
+  and a search where every shard failed throws `backend_error`. On a cursor page the skipped shard keeps its resume
+  point, so the next page picks it up where it stopped (its hits may then sort before the previous page's last hit,
+  but none is lost). Validation errors are thrown before any shard is called.
 
 Latency is the slowest shard's; cost is the sum over shards (rows read scale with N for the per-shard window and
 page).

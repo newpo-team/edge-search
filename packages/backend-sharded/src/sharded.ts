@@ -10,8 +10,9 @@
  *   right; when a shard's list was cut, `facetsExact` is false.
  * - **Paging**: page N asks every shard for its first N × limit hits (deep pages get expensive — use cursors). A
  *   cursor stores one resume point per shard, so cursor paging costs `limit` hits per shard per page, at any depth.
- * - **Failures**: a shard that errors or exceeds `timeoutMs` is skipped and the response says `partial: true`
- *   (or the search throws, with `allowPartial: false`).
+ * - **Failures**: a shard that errors or exceeds `timeoutMs` is skipped and the response says `partial: true`, with
+ *   `meta.shards[i]` telling why (`timedOut`, `retried`, `error`); the search throws with `allowPartial: false`, or
+ *   when every shard failed. A fast failure is retried once while at least half of the shard's time is left.
  *
  * @module
  */
@@ -211,20 +212,44 @@ export class ShardedIndex<D extends Doc = Doc> implements SearchIndex<D> {
             : { cursor: undefined, page: 1, limit: offset + limit }),
         };
         if (after && sc === null) delete sub.cursor;
-        try {
-          const r = await withTimeout(s.search(sub), timeout, `shard ${i}`);
-          statuses[i] = { shard: i, ok: true, took: ms(now() - st) };
-          return r;
-        } catch (e) {
-          if (e instanceof SearchError && CALLER_ERRORS.has(e.code)) throw e;
-          statuses[i] = { shard: i, ok: false, took: ms(now() - st), error: String((e as Error)?.message ?? e) };
-          if (!this.o.allowPartial)
-            throw new SearchError('backend_error', `shard ${i} failed: ${statuses[i]!.error}`, { cause: e });
-          return null;
+        // One deadline per shard: a fast failure (e.g. an overloaded database) is retried once if at least half of
+        // the time is left; a timeout is not.
+        const deadline = st + (timeout > 0 && Number.isFinite(timeout) ? timeout : Infinity);
+        let retried = false;
+        for (;;) {
+          try {
+            const r = await withTimeout(s.search(sub), deadline - now(), `shard ${i}`);
+            statuses[i] = { shard: i, ok: true, took: ms(now() - st), ...(retried ? { retried } : {}) };
+            return r;
+          } catch (e) {
+            if (e instanceof SearchError && CALLER_ERRORS.has(e.code)) throw e;
+            const timedOut = e instanceof ShardTimeout;
+            if (!timedOut && !retried && deadline - now() > (deadline - st) / 2) {
+              retried = true;
+              await new Promise((res) => setTimeout(res, Math.min(50, (deadline - now()) / 4)));
+              continue;
+            }
+            statuses[i] = {
+              shard: i,
+              ok: false,
+              took: ms(now() - st),
+              error: String((e as Error)?.message ?? e),
+              ...(timedOut ? { timedOut } : {}),
+              ...(retried ? { retried } : {}),
+            };
+            if (!this.o.allowPartial)
+              throw new SearchError('backend_error', `shard ${i} failed: ${statuses[i]!.error}`, { cause: e });
+            return null;
+          }
         }
       }),
     );
     const partial = statuses.some((s) => !s.ok);
+    if (statuses.every((s) => !s.ok))
+      throw new SearchError(
+        'backend_error',
+        `every shard failed: ${statuses.map((s) => `shard ${s.shard}: ${s.error}`).join('; ')}`,
+      );
     let ok = results.map((r, i) => (r ? ([i, r] as const) : null)).filter((x) => !!x) as Array<
       readonly [number, SearchResponse<D>]
     >;
@@ -484,13 +509,18 @@ function kWayMerge<T>(lists: T[][], cmp: (a: T, b: T) => number, skip: number, l
   }
 }
 
+class ShardTimeout extends Error {}
+
 function withTimeout<T>(p: Promise<T>, ms_: number, what: string): Promise<T> {
-  if (!(ms_ > 0) || !Number.isFinite(ms_)) return p;
+  if (!Number.isFinite(ms_)) return p;
   let timer: ReturnType<typeof setTimeout>;
   return Promise.race([
     p,
     new Promise<never>((_, rej) => {
-      timer = setTimeout(() => rej(new Error(`${what} timed out after ${ms_} ms`)), ms_);
+      timer = setTimeout(
+        () => rej(new ShardTimeout(`${what} timed out after ${Math.round(ms_)} ms`)),
+        Math.max(0, ms_),
+      );
     }),
   ]).finally(() => clearTimeout(timer));
 }
