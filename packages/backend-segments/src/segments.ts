@@ -764,6 +764,56 @@ export class SegmentsIndex<D extends Doc = Doc> implements SearchIndex<D> {
     return { manifest: { ...m, segments, docs: m.docs - found.size }, removed: found.size };
   }
 
+  /**
+   * Commits segments built offline (oldest first, as returned by {@link SegmentBuilder.finish}): their stamps are
+   * shifted after the index's newest document. With `dedupe`, older copies of their ids (in the index or in an
+   * earlier segment of the batch) are tombstoned — this reads every new document's id; leave it off for initial loads
+   * and inputs with unique ids.
+   */
+  async attach(metas: readonly SegmentMeta[], o: { dedupe?: boolean } = {}): Promise<Manifest> {
+    if (!metas.length) return this.manifest(true);
+    for (let k = 1; k < metas.length; k++)
+      if (metas[k]!.stampMin <= metas[k - 1]!.stampMax)
+        throw new SearchError('invalid_request', 'attach: segments must be oldest first with disjoint stamp ranges');
+    if (o.dedupe) {
+      let last: Manifest | null = null;
+      for (const meta of metas) last = await this.attachOne([meta], true);
+      return last!;
+    }
+    return this.attachOne(metas, false);
+  }
+
+  private async attachOne(metas: readonly SegmentMeta[], dedupe: boolean): Promise<Manifest> {
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const { m, etag } = await this.fresh();
+      const shift = m.nextStamp - metas[0]!.stampMin;
+      const shifted = metas.map((x) => ({ ...x, stampMin: x.stampMin + shift, stampMax: x.stampMax + shift }));
+      let base = m;
+      if (dedupe && m.segments.length) {
+        const { segs } = this.reader({ ...m, segments: shifted });
+        const ids: string[] = [];
+        for (const seg of segs)
+          for (let a = 0; a < seg.n; a += 1024) {
+            const is = Array.from({ length: Math.min(1024, seg.n - a) }, (_, k) => a + k);
+            for (const d of (await seg.docs(is)).values()) ids.push(docId(this.resolved, d));
+          }
+        base = (await this.withDeletes(m, ids)).manifest;
+      }
+      const added = shifted.reduce((a, x) => a + x.docs - x.deleted, 0);
+      const next: Manifest = {
+        ...base,
+        generation: m.generation + 1,
+        nextStamp: shifted[shifted.length - 1]!.stampMax + 1,
+        nextSegment: m.nextSegment + metas.length,
+        docs: base.docs + added,
+        segments: [...shifted].reverse().concat(base.segments),
+        updated: Date.now(),
+      };
+      if (await this.commit(next, etag)) return next;
+    }
+    throw new SearchError('backend_error', 'attach: too many concurrent writers (manifest conflicts)');
+  }
+
   // ---- maintenance --------------------------------------------------------------------------------------------
 
   /**

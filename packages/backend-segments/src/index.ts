@@ -23,6 +23,7 @@ export {
 } from './store.js';
 export { PageReader, SharedPageCache, type CacheLike, type PageReaderOptions, type PageStats } from './pages.js';
 export { deflateRaw, inflateRaw, type Compressor } from './deflate.js';
+export { handleStoreRequest, type R2Multipart } from './http-store.js';
 export {
   emptyManifest,
   FORMAT,
