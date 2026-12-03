@@ -71,9 +71,9 @@ export interface SegmentsIndexOptions<D extends Doc = Doc> {
   prefix?: string;
   /** Page size, per-query page budget, isolate LRU, Cache API (see {@link PageReaderOptions}). */
   pages?: PageReaderOptions;
-  /** Matches whose facets are counted exactly per segment (default 1,000). */
+  /** Matches whose facets are counted exactly (default 1,000; split across segments, ≥ 200 per segment). */
   window?: number;
-  /** Matches counted exactly per segment for `total` (default 10,000). */
+  /** Matches counted exactly for `total` (default 10,000; split across segments, ≥ 1,000 per segment). */
   countLimit?: number;
   /** Sorted queries without a zone-map bound scan at most this many matches per segment (default 20,000). */
   sortScanLimit?: number;
@@ -338,8 +338,12 @@ export class SegmentsIndex<D extends Doc = Doc> implements SearchIndex<D> {
       needs: { ranges: filters.filter((f) => f.op === 'range') as never, near, sort, facets: facetFields },
       after:
         after && exp.afterPos && !boosted ? { o: exp.afterPos.o, d: exp.afterPos.d, s: after.s, v: after.v } : null,
-      window: this.o.window ?? 1000,
-      countLimit: Math.max(this.o.countLimit ?? 10_000, this.o.window ?? 1000),
+      // The limits are totals, split across segments (each segment samples its own newest matches).
+      window: Math.max(Math.min(200, this.o.window ?? 1000), Math.ceil((this.o.window ?? 1000) / segs.length)),
+      countLimit: Math.max(
+        Math.min(1000, this.o.countLimit ?? 10_000),
+        Math.ceil(Math.max(this.o.countLimit ?? 10_000, this.o.window ?? 1000) / segs.length),
+      ),
       sortScanLimit: this.o.sortScanLimit ?? 20_000,
       verifyAll: hasPhrase,
     });

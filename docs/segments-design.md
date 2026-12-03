@@ -78,8 +78,8 @@ benchmark job schema uses 40 bytes per document.
 4. **Execution, range at a time** (`engine.ts`): a range is the current block of the cheapest required clause (the
    lead). Per range, async loads (blocks, rows) are issued together, then candidates are intersected, filtered and
    scored synchronously. Segments run concurrently and share one bounded top-k list:
-   - **counting phase**: the first `countLimit` matches (default 10,000) per segment are counted exactly and the first
-     `window` (1,000) give facet counts; no skipping, so totals and facets are exact for queries under the limits;
+   - **counting phase**: the first `countLimit` matches (default 10,000 in total, split across segments, ≥ 1,000 each) are counted exactly and the first
+     `window` (1,000 in total, ≥ 200 per segment) give facet counts; no skipping, so totals and facets are exact for queries under the limits;
    - **block-max pruning**: afterwards, a superblock (64 blocks) and then a block whose summed upper bound cannot beat
      the k-th score is skipped without reading its postings; candidates whose partial score plus the remaining
      clauses' maxima cannot beat it are dropped before other clauses' blocks are read (MaxScore). Ties are broken by
