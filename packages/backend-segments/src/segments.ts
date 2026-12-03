@@ -75,7 +75,7 @@ export interface SegmentsIndexOptions<D extends Doc = Doc> {
   window?: number;
   /** Matches counted exactly for `total` (default 10,000; split across segments, ≥ 1,000 per segment). */
   countLimit?: number;
-  /** Sorted queries without a zone-map bound scan at most this many matches per segment (default 20,000). */
+  /** Sorted queries without a zone-map bound scan at most this many matches (default 20,000; split across segments). */
   sortScanLimit?: number;
   /** Rank only the newest N documents (0 = all; bounds latency on huge corpora; like sqlite's rankWindow). */
   rankWindow?: number;
@@ -291,8 +291,9 @@ export class SegmentsIndex<D extends Doc = Doc> implements SearchIndex<D> {
             continue;
           }
           const parts = t.terms.map((x) => cur(x, 0, false)).filter((x): x is TermCursor => !!x);
-          required.push({ parts, qt: -1, scoring: false });
-          edges.push({ r: f, parts: t.edges.map((x) => cur(x, 0, false)).filter((x): x is TermCursor => !!x) });
+          const clause: Clause = { parts, qt: -1, scoring: false };
+          required.push(clause);
+          edges.push({ r: f, clause, parts: t.edges.map((x) => cur(x, 0, false)).filter((x): x is TermCursor => !!x) });
         }
         const phraseNot: TermCursor[][] = [];
         for (const t of parsed.exclude) {
@@ -344,7 +345,7 @@ export class SegmentsIndex<D extends Doc = Doc> implements SearchIndex<D> {
         Math.min(1000, this.o.countLimit ?? 10_000),
         Math.ceil(Math.max(this.o.countLimit ?? 10_000, this.o.window ?? 1000) / segs.length),
       ),
-      sortScanLimit: this.o.sortScanLimit ?? 20_000,
+      sortScanLimit: Math.max(1000, Math.ceil((this.o.sortScanLimit ?? 20_000) / segs.length)),
       verifyAll: hasPhrase,
     });
     // Readahead per term cursor: a share of the page budget, 1 page … maxGet.

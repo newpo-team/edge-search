@@ -8,4 +8,5 @@ Planned, roughly in order. Contributions welcome — open an issue first for any
 - **Exact group counts for collapse on sqlite** — count each shown group's members with its keyword token (bounded
   per group) instead of counting within the candidate window.
 - **Global statistics for shards** — optional exact IDF across shards (see [sharding.md](sharding.md)).
-- **`segments` backend** for 100M+ documents — immutable index segments in R2 ([design](segments-design.md)).
+- **`segments`**: sort by a numeric field by walking its trie buckets in value order (instead of scanning matches up
+  to `sortScanLimit`); postings-level merges (no re-analysis); a Durable Object write buffer for high-rate small writes.

@@ -242,7 +242,7 @@ its budget plus one page. With `queue: true` the final report is logged and, whe
 
 ```jsonc
 { "backend": "segments", "bucket": "DATA", "schema": { … },
-  "segments": { "budget": 8388608, "cacheApi": true, "sharedCache": 16777216, "maxMergeDocs": 200000 } }
+  "segments": { "budget": 16777216, "cacheApi": true, "sharedCache": 16777216, "maxMergeDocs": 200000 } }
 ```
 
 Bulk loads are built offline and pushed through the Worker (no R2 S3 keys needed):
