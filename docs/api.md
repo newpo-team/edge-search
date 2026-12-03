@@ -233,8 +233,26 @@ await ix.refreshTerms();    // typo vocabulary (cron)
 await ix.refreshStats();    // whole-index facet counts + the rowid density histogram for estimated totals (cron)
 await ix.stats();           // { docs, version, bytes, terms, facetsAt, termsAt }
 await ix.reindex();         // re-tokenize from stored bodies
-for await (const page of ix.export()) …  // all stored documents
+for await (const page of ix.export()) …  // all stored documents (export({ after, pageSize }) resumes)
+await ix.exportRows(after, 1000);  // { rows: [{ rid, id, body }], next } — one page in rowid order, raw bodies
+for await (const { rows, after } of ix.exportPages({ after: 0 })) …  // pages with their resume position
+await ix.getRows(ids);      // stored rows by id;   ix.sampleRows(n): n rows at random positions
 ```
+
+Moving a shard (see [sharding.md](sharding.md#moving-a-shard-online)):
+
+```ts
+import { moveChunk, pruneChunk, sampleCheck } from '@edge-search/sqlite';
+let c = await moveChunk({ source, target, filter? }, 'copy', { budgetMs: 10_000, pageSize: 1000 });
+while (!c.done) c = await moveChunk({ source, target }, c);           // or store c (plain JSON) and resume later
+// 'reconcile' (write missing / changed, remove extras), 'verify' (read-only; c.ok, digests, c.targetCount)
+await pruneChunk(index, (id) => keep(id), 'prune' | cursor, o);      // remove documents that moved away
+await sampleCheck({ source, target }, 100);                          // { ok, missing, changed, extra }
+```
+
+`MoveCursor.totals`: `sourceDocs`, `skipped` (filtered out), `targetDocs`, `missing`, `changed`, `extra`, `written`,
+`removed`, `samples` (≤ 20 ids), `rowsRead`, `rowsWritten`, and for verify `sourceDigest` / `targetDigest`. Copying
+rebuilds documents from their stored bodies, so `schema.stored` must keep every indexed field (`copyable()`).
 
 | Option                                       | Default           | Meaning                                                                                                                                                 |
 | -------------------------------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -274,6 +292,19 @@ ix.shardOf(id); // routing: hash53(id) mod N — never reorder shards
 
 Shards are any objects with `upsert / remove / get / search / count` (local indexes or RPC stubs). Page × limit is
 capped at 1000 — use cursors for deeper paging.
+
+### Dual writes (`@edge-search/core`)
+
+```ts
+import { DualWriteIndex, compareSearches } from '@edge-search/core';
+const ix = new DualWriteIndex({ old, new: next, mode: 'off' | 'dual' | 'new', readFrom: 'old', onSecondaryError? });
+ix.setMode('dual', 'new'); // writes to both (read side first), reads from new
+await compareSearches(old, next, [{ q: 'nurse', facets: ['state'] }], { topN: 20 }); // { ok, results }
+```
+
+A `SearchIndex` over two copies (any backends: one shard, or a whole sharded layout when resharding). In `dual` mode
+a write that fails on the secondary side throws after the read side was written (`onSecondaryError: (e, op) => …`
+records it and lets the call succeed instead; reconcile repairs).
 
 ### `@edge-search/worker`
 

@@ -32,6 +32,16 @@ All packages share one version.
 
 ### Added
 
+- Moving shards online: `DualWriteIndex` (core; modes `off` / `dual` / `new`, reads from a chosen side) and
+  `compareSearches` (the same searches on two indexes: totals, top-N ids, facets); sqlite `exportRows` /
+  `exportPages({ after })` / `export({ after })` (resumable, rowid order), `getRows`, `sampleRows`, `copyable()`;
+  `moveChunk` jobs `copy` (keeps the source's rowid order, so "newest" stays the same), `reconcile` (missing /
+  changed written, extras removed), `verify` (ids both ways, bodies, an (id, body) digest per side, counters),
+  `pruneChunk`, `sampleCheck` — bounded chunks with a JSON cursor. Worker: index option `move` on `d1` indexes
+  (same shard count or N → k × N), `GET /move`, `POST /move/copy | reconcile | verify | prune` (cursor re-entry or
+  `queue: true`), `/move/sample`, `/move/compare`, RPC `move()`. Procedure and N → 2N resharding in
+  docs/sharding.md. Tests: node:sqlite units, the contract over `DualWriteIndex` (sqlite, and D1 → Durable Objects),
+  D1 moves in every mode and an in-place 2 → 4 reshard.
 - Disjunctive facets: `disjunctiveFacets: true | string[]` counts a facet without the filter on its own field
   (multi-select filter UIs), in the same request and round trip. Memory: one more match pass; sqlite: one more window
   statement per disjunctive facet with an active filter (measured rows read and latency in api.md); sharded: per

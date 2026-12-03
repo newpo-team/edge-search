@@ -39,7 +39,7 @@ export class Search extends SearchRpc {}
 
 Common options: `public` (search without a key), `cacheTtl` (cache GET searches at the edge, seconds), `timeoutMs`
 (per shard). `sqlite` passes [SqliteIndex options](api.md#edge-searchsqlite) (`window`, `prefixIndex`,
-`indexSortable`, `onSchemaChange`).
+`indexSortable`, `onSchemaChange`). `d1` indexes also take `move` ([moving shards](#moving-shards)).
 
 ## HTTP API
 
@@ -63,6 +63,10 @@ index, 429 over the key's rate limit, 404 unknown index/route, 409 schema mismat
 | `POST /v1/indexes/:name/vectors?space=s`  | admin         | hybrid: NDJSON `{"id", "values"}` lines (streamed), vectors computed elsewhere                                                                                                                                                                     |
 | `POST /v1/indexes/:name/vectors/backfill` | admin         | hybrid: `{"cursor"?, "maxDocs"?, "pageSize"?, "spaces"?}` → `{docs, vectors, next}`; 202 + background with a queue                                                                                                                                 |
 | `GET /v1/indexes/:name/vectors/status`    | admin         | hybrid: Vectorize `describe()` per space                                                                                                                                                                                                           |
+| `GET /v1/indexes/:name/move`              | admin         | shard moves: mode, pairs (source → target shard) with both document counters, shards to prune                                                                                                                                                      |
+| `POST /v1/indexes/:name/move/:op`         | admin         | `op` = `copy`, `reconcile`, `verify`, `prune`: `{"cursor"?, "pair"?, "budgetMs"?, "pageSize"?, "queue"?}` → `{done, cursor, current, results, ok?}`; 202 + background with `queue: true`                                                           |
+| `POST /v1/indexes/:name/move/sample`      | admin         | `{"n"?: 100}`: random rows of each side of every pair looked up on the other                                                                                                                                                                       |
+| `POST /v1/indexes/:name/move/compare`     | admin         | `{"requests": [SearchRequest…], "topN"?: 20}`: the same searches on the old and new layout                                                                                                                                                         |
 
 Hybrid indexes also take `hybrid=keyword|vector|hybrid, weights=keyword:1,text:2, k, explain=1` on GET searches and
 a `hybrid` object in POST bodies.
@@ -141,6 +145,8 @@ await env.SEARCH.search('clips', { q, filters: { ownerId }, hybrid: { weights: {
 await env.SEARCH.setVectors('clips', 'frames', [{ id, values }]);
 await env.SEARCH.backfillVectors('clips', { cursor, maxDocs: 1000 }); // → { docs, vectors, next }
 await env.SEARCH.vectorStatus('clips');
+// shard moves (index config `move`): one bounded chunk per call
+await env.SEARCH.move('jobs', 'copy', { cursor, budgetMs: 10_000 }); // → { done, cursor, current, results }
 ```
 
 Service bindings are private to your account, so RPC calls need no API key.
@@ -194,6 +200,41 @@ page of documents and one part at a time, whatever the index size.
 
 D1 additionally offers Time Travel (point-in-time restore of a database; see Cloudflare's D1 docs for the retention window) — useful for
 operator mistakes; exports are portable (other accounts, other backends).
+
+## Moving shards
+
+A `d1` index can move shards to other databases, or reshard N → k × N, while it serves traffic. Bind the new
+databases and describe the new layout under `move`; the switch is a config change per step (the procedure and its
+guarantees: [sharding.md](sharding.md#moving-a-shard-online)).
+
+```jsonc
+"jobs": {
+  "backend": "d1",
+  "d1": ["SEARCH_0", "SEARCH_1"],
+  "schema": { … },
+  // shard 0 moves to a new database; shard 1 stays (same binding: neither copied nor written twice)
+  "move": { "d1": ["SEARCH_0_NEW", "SEARCH_1"], "mode": "off" }        // then "dual", "dual" + "readFrom": "new", "new"
+}
+```
+
+| `mode` | Searches                   | Writes                                                                     |
+| ------ | -------------------------- | -------------------------------------------------------------------------- |
+| `off`  | old layout                 | old layout (run `copy` now)                                                |
+| `dual` | `readFrom` (default `old`) | both: per moved shard when the shard count is unchanged, else both layouts |
+| `new`  | new layout                 | new layout                                                                 |
+
+1. Deploy with `mode: "off"`; `POST /move/copy` until `done` (each call copies pages for `budgetMs`, default 10 s,
+   and returns a `cursor` to send back; or `"queue": true` to let the queue consumer continue chunk by chunk).
+2. Deploy `mode: "dual"`. `POST /move/reconcile` until done, then `POST /move/verify` until done: `ok: true` when
+   every id, body and counter matches. `POST /maintenance` refreshes both layouts while dual.
+3. `POST /move/compare` with a few typical searches, `mode: "dual", "readFrom": "new"`, then `mode: "new"`.
+4. Afterwards make the new bindings the index's `d1` and drop `move`. Resharding in place: `POST /move/prune` until
+   done right after switching to `new` (removes what moved off the old shards).
+
+Jobs never hold more than one page per side (`pageSize`, default 1,000 documents), and a call never runs longer than
+its budget plus one page. With `queue: true` the final report is logged and, when a bucket is configured, written to
+`moves/<index>/<op>-<time>.json`. `move` is available for `d1` indexes only; Durable Object shards move through
+`/export` + `/ingest`.
 
 ## Maintenance cron
 

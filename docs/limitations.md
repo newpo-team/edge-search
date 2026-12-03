@@ -67,6 +67,17 @@ Known limits and trade-offs, by backend. Most are deliberate — each one keeps 
 - Scores use per-shard statistics (see sharding.md). Ties are broken by shard, not insertion order.
 - Changing the number of shards needs a backfill (doubling moves half of each shard).
 
+## moving shards
+
+- The copy rebuilds documents from their stored bodies: a schema whose `stored` leaves out indexed fields can't be
+  moved this way (re-ingest from the source data).
+- `verify` while writes continue can report differences that a second reconcile + verify clears; it compares the
+  stored bodies, not the FTS rows (the target's are rebuilt from the bodies with the same analyzer).
+- Resharding with these tools supports N → k × N. In-place resharding double-counts moved documents between the
+  read switch and the end of the prune; shrinking goes through export + ingest.
+- Documents written to the target during the copy (dual writes on first) get rowids before older documents copied
+  later; copy first, then dual, keeps the order exact.
+
 ## worker
 
 - Memory indexes are read-only through the API (rebuilt from their R2 source).
@@ -76,5 +87,6 @@ Known limits and trade-offs, by backend. Most are deliberate — each one keeps 
   loads through R2 as well.
 - `refreshStats()` holds one counter per distinct facet value; a facet over millions of distinct values (ids, URLs)
   costs memory proportional to them — facet on bounded fields.
+- Shard moves (`move`) are for `d1` indexes; Durable Object shards move through `/export` + `/ingest`.
 - Rate limits are Cloudflare's Rate Limiting binding: per location, eventually consistent, 10 or 60 s periods —
   approximate abuse protection, not exact quotas. Anonymous limits key on the client IP.
