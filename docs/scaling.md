@@ -20,7 +20,7 @@ from [benchmarks.md](benchmarks.md) (synthetic job postings, ≈ 920 B of JSON e
 | ------------------------------------------ | ------------------------ | ------------------------------- | ------------------------------------ | ------------------------------------------------------------- |
 | Corpus                                     | ≤ ~5 MB gzipped snapshot | ≤ ~5M docs (10 GB per database) | 5M – ~100M (N × 10 GB)               | 10M – billions (no size limit; 0.41 KB per job posting)       |
 | Storage $ per million job postings / month | ~0 (snapshot in R2)      | $1.34 (D1), $0.36 (DO)          | same × documents                     | **$0.006**                                                    |
-| Typical server latency                     | 1–10 ms                  | 30–500 ms                       | slowest shard (≈ 120–540 ms at 5M/4) | cold 1–6 s, warm (Cache API) 0.2–1 s at 10M — see benchmarks  |
+| Typical server latency                     | 1–10 ms                  | 30–500 ms                       | slowest shard (≈ 120–540 ms at 5M/4) | 10M: p50 2–3 s cold, 0.35–0.6 s warm (Cache API)              |
 | Who does the work                          | the isolate              | D1 / the Durable Object         | D1 / DOs in parallel                 | the Worker (CPU billed per ms) + R2 reads                     |
 | Writes                                     | rebuild on change        | immediate, 5 rows / doc         | immediate                            | batches → small segments; bulk loads offline; merges          |
 | Exact counts / facets                      | always                   | ≤ window (1,000 matches)        | ≤ window per shard                   | ≤ 10,000 counted / 1,000 faceted, extrapolated beyond         |
@@ -41,10 +41,10 @@ Rules of thumb:
 
 ### Sizing segments
 
-- **Segment size**: build offline segments of 5–16M documents. Each segment adds a dictionary lookup and posting heads
-  per query term (≈ 3 R2 reads cold), so 10 segments of 1M cost ≈ 3× the reads of one segment of 10M; but one huge
-  segment walks its ranges one after another, so very large single segments raise cold latency for broad queries.
-  Several segments of 5–10M each are a good balance (they are searched in parallel).
+- **Segment size**: build offline segments of 5–10M documents. Measured at 10M: 10 segments of 1M read 178 R2 objects
+  per cold query ($76 per million cold queries) with p50 1.9 s; one segment of 10M read 67 ($32 per million) but
+  walks its ranges one after another, p50 2.8 s. Fewer segments = fewer reads and less CPU; a few segments in parallel
+  = lower cold latency.
 - **Page budget** (`pages.budget`, default 16 MiB): more budget = longer readahead = fewer, larger GETs; peak memory per
   query ≈ budget + 1 MiB per read in flight. Keep budget × concurrent queries per isolate under ~64 MB.
 - **Cache API + isolate LRU**: warm queries read ~0 R2 objects. Dictionary pages, skip data and doc-value columns of
