@@ -91,6 +91,8 @@ export interface SegmentsIndexOptions<D extends Doc = Doc> {
   maxWriteDocs?: number;
   /** Prefix completions per query word (default 50, the most frequent first). */
   maxPrefixExpansions?: number;
+  /** Shortest last word that is prefix-completed (default 3, as sqlite); shorter ones match whole words only. */
+  minPrefixLength?: number;
   compress?: Compressor;
 }
 
@@ -813,7 +815,7 @@ export class SegmentsIndex<D extends Doc = Doc> implements SearchIndex<D> {
         if (df.get(t)) put(t, 1);
         for (const syn of s.analyzer.synonyms(t)) if (df.get(syn)) put(syn, SYNONYM_WEIGHT);
         let completions = 0;
-        if (qt.prefix && ti === qt.terms.length - 1) {
+        if (qt.prefix && ti === qt.terms.length - 1 && t.length >= (this.o.minPrefixLength ?? 3)) {
           prefixes.push(t);
           const agg = new Map<string, number>();
           await Promise.all(
