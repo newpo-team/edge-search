@@ -31,6 +31,16 @@ const shapes: Array<{ name: string; req: SearchRequest; pages?: number }> = [
   { name: 'sort posted, "data scientist"', req: { q: 'data scientist', prefix: false, sort: [{ field: 'posted_day', dir: 'desc' }], limit: 25 } },
   { name: 'sort salary, "nurse"', req: { q: 'nurse', prefix: false, sort: [{ field: 'salary_max', dir: 'desc' }], limit: 25 } },
   { name: 'sort 2 keys, filter state=NY', req: { filters: { state: 'NY' }, sort: [{ field: 'salary_max', dir: 'desc' }, { field: 'posted_day', dir: 'desc' }], limit: 25 } },
+  { name: 'sort posted, city=Denver', req: { filters: { city: 'Denver' }, sort: [{ field: 'posted_day', dir: 'desc' }], limit: 25 } },
+  { name: 'sort posted, city=Boise', req: { filters: { city: 'Boise' }, sort: [{ field: 'posted_day', dir: 'desc' }], limit: 25 } },
+  { name: 'sort posted, "pharmacist"', req: { q: 'pharmacist', prefix: false, sort: [{ field: 'posted_day', dir: 'desc' }], limit: 25 } },
+  { name: 'sort salary, "kubernetes terraform"', req: { q: 'kubernetes terraform', prefix: false, sort: [{ field: 'salary_max', dir: 'desc' }], limit: 25 } },
+  { name: 'sort 2 keys, city=Denver', req: { filters: { city: 'Denver' }, sort: [{ field: 'salary_max', dir: 'desc' }, { field: 'posted_day', dir: 'desc' }], limit: 25 } },
+  { name: 'sort posted, city=Denver, pages 1-5', req: { filters: { city: 'Denver' }, sort: [{ field: 'posted_day', dir: 'desc' }], limit: 25 }, pages: 5 },
+  { name: 'near Denver 40 km, _distance', req: { near: { lat: 39.74, lng: -104.99, radiusKm: 40 }, sort: [{ field: '_distance' }], limit: 25 } },
+  { name: 'near Boise 30 km, _distance', req: { near: { lat: 43.62, lng: -116.2, radiusKm: 30 }, sort: [{ field: '_distance' }], limit: 25 } },
+  { name: 'near Denver 40 km + "engineer", _distance', req: { q: 'engineer', prefix: false, near: { lat: 39.74, lng: -104.99, radiusKm: 40 }, sort: [{ field: '_distance' }], limit: 25 } },
+  { name: 'near Denver, _distance, pages 1-5', req: { near: { lat: 39.74, lng: -104.99, radiusKm: 40 }, sort: [{ field: '_distance' }], limit: 25 }, pages: 5 },
   { name: 'sort posted, cursor pages 1-5', req: { filters: { state: 'TX' }, sort: [{ field: 'posted_day', dir: 'desc' }], limit: 25 }, pages: 5 },
   { name: 'near NYC 80 km, _distance', req: { near: { ...NYC, radiusKm: 80 }, sort: [{ field: '_distance' }], limit: 25 } },
   { name: 'near Austin 40 km, _distance', req: { near: { ...AUSTIN, radiusKm: 40 }, sort: [{ field: '_distance' }], limit: 25 } },
@@ -58,7 +68,7 @@ for (const s of shapes) {
   const times: number[] = [];
   let rows = 0;
   let trips = 0;
-  let last: Record<string, unknown> = {};
+  let last: Record<string, unknown> & { meta?: Record<string, unknown> } = {};
   for (let i = 0; i <= reps; i++) {
     let req: SearchRequest = s.req;
     let ms = 0;
