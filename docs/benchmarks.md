@@ -221,4 +221,41 @@ one 10M segment on one container in 26 min (3.2 GB RSS). 100M: 10 containers × 
 each). Index size: **413–415 bytes per document** (postings 204, stored documents 163, doc-value columns 26, id table 20)
 vs ≈ 1,780 for sqlite with the default prefix index: 4.1 GB for 10M, 41 GB for 100M.
 
-<!-- SEGMENTS-TABLES -->
+### 10M documents
+
+Two layouts of the same corpus: 10 segments of 1M (built in parallel) and one segment of 10M.
+
+**10m-s10x1m** (s10x1m, options {})
+
+| Class    | cold p50 / p95 ms¹ | warm p50 / p95 ms² | CPU p50 ms cold / warm³ | R2 GETs cold (avg) | MB read cold (avg) | peak MB⁴ | $ / 1M queries cold / warm⁵ |
+| -------- | ------------------ | ------------------ | ----------------------- | ------------------ | ------------------ | -------- | --------------------------- |
+| keyword  | 1495 / 2567        | 443 / 959          | 491 / 387               | 135                | 16.4               | 17.2     | $59 / $8                    |
+| prefix   | 2315 / 19303       | 985 / 5313         | 267 / 372               | 240                | 23.2               | 20.0     | $92 / $8                    |
+| filtered | 3313 / 6246        | 1073 / 3014        | 1366 / 807              | 228                | 27.5               | 18.3     | $110 / $17                  |
+| faceted  | 2220 / 5066        | 716 / 1595         | 789 / 598               | 224                | 29.9               | 18.9     | $97 / $12                   |
+| typo     | 1528 / 2413        | 453 / 1365         | 320 / 474               | 124                | 13.6               | 17.2     | $51 / $10                   |
+| sorted   | 1854 / 6332        | 291 / 1532         | 557 / 224               | 149                | 25.2               | 17.3     | $65 / $5                    |
+| browse   | 949 / 1682         | 408 / 1213         | 241 / 215               | 75                 | 14.9               | 23.4     | $32 / $5                    |
+| **all**  | 1884 / 5090        | 586 / 2368         | 576 / 440               | 178                | 22.0               | 23.4     | $76 / $9                    |
+
+**10m-s1x10m** (s1x10m, options {})
+
+| Class    | cold p50 / p95 ms¹ | warm p50 / p95 ms² | CPU p50 ms cold / warm³ | R2 GETs cold (avg) | MB read cold (avg) | peak MB⁴ | $ / 1M queries cold / warm⁵ |
+| -------- | ------------------ | ------------------ | ----------------------- | ------------------ | ------------------ | -------- | --------------------------- |
+| keyword  | 3579 / 7136        | 359 / 1318         | 599 / 334               | 58                 | 13.0               | 17.2     | $33 / $7                    |
+| prefix   | 3011 / 29996       | 892 / 6640         | 170 / 202               | 69                 | 15.9               | 17.1     | $29 / $4                    |
+| filtered | 6196 / 9814        | 624 / 1905         | 680 / 598               | 105                | 20.5               | 17.3     | $52 / $12                   |
+| faceted  | 2792 / 4712        | 597 / 1816         | 572 / 512               | 70                 | 18.3               | 17.2     | $37 / $11                   |
+| typo     | 1637 / 4191        | 246 / 1054         | 206 / 121               | 54                 | 9.7                | 17.2     | $24 / $3                    |
+| sorted   | 1659 / 17359       | 184 / 1899         | 276 / 165               | 59                 | 17.6               | 17.2     | $27 / $4                    |
+| browse   | 904 / 1181         | 73 / 324           | 74 / 71                 | 18                 | 2.5                | 4.2      | $8 / $2                     |
+| **all**  | 2792 / 7435        | 347 / 1941         | 368 / 286               | 67                 | 15.1               | 17.3     | $32 / $6                    |
+
+¹ In-Worker time, I/O waits only (Workers freezes timers during CPU). ² At the client, including the network hop.
+³ Workers analytics, p50 of the class. ⁴ Page budget 16 MiB + reads in flight. ⁵ List prices beyond the allowances.
+
+**First version, for comparison** (10 × 1M, before narrow columns, numeric trie terms, bitmaps for dense keywords,
+readahead and split limits; `10m-10seg-v1.json`): cold p50 / p95 3.9 s / 47 s, 795 R2 GETs per cold query (sorted
+2,609, filtered 1,278), warm 1.4 s / 9.6 s. The as-built layout cut cold reads 4.5× (10 segments) to 12× (1 segment).
+
+<!-- SEGMENTS-100M -->
