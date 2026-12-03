@@ -96,6 +96,10 @@ All packages share one version.
   test added); the shard resumes from its own cursor on the next page.
 - sharded: `meta.shards[i]` also carries the shard's `rowsRead`, `statements`, `roundTrips` and plan flags
   (`sortExact`, `rankWindowed`, `fallback`) next to its time (`took`).
+- sqlite: `refreshTerms()` is incremental: it rewrites only vocabulary rows that appeared, disappeared or whose
+  document count moved by more than 25% (the count only breaks ties between equally close corrections), instead of
+  deleting and re-inserting every term. Local 700k-document shard, unchanged index: 33.6k → 1 row written per
+  refresh (rows read 289k → 560k: the new vocabulary is aggregated for the comparison and for the insert).
 - **Streaming I/O everywhere in Workers** (128 MB isolates): no path reads or writes a whole object or body into
   memory any more. See the [memory budget](docs/architecture.md#memory-budget).
   - Memory snapshots use **format v3**, gzipped NDJSON streamed both ways (header, one line per document, posting
