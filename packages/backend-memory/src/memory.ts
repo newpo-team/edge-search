@@ -19,6 +19,8 @@
 import {
   annotate,
   checkFacets,
+  disjunctiveFields,
+  withoutField,
   checkSort,
   compareValues,
   decodeCursor,
@@ -271,26 +273,35 @@ export class MemoryIndex<D extends Doc = Doc> implements SearchIndex<D> {
     const pinned = after?.t ?? Date.now();
     const ranking = resolveRanking(s, req, pinned);
 
+    const disjunctive = disjunctiveFields(req, facetFields, filters);
+    // Base filters: everything except the conditions on disjunctive facet fields (checked per facet when counting).
+    const base = disjunctive.reduce(withoutField, filters);
+    const rest = filters.filter((f) => !base.includes(f));
     let allow: Uint8Array | null = null;
+    let baseAllow: Uint8Array | null = null;
     // Distance from the `near` point per document (NaN: no point).
     const dist: Float64Array | null = near ? new Float64Array(engine.size) : null;
     if (filters.length || near) {
       allow = new Uint8Array(engine.size);
+      if (disjunctive.length) baseAllow = new Uint8Array(engine.size);
       this.order.forEach((d, i) => {
         if (dist) {
           const p = pointOf(s, d);
           dist[i] = p ? distanceKm(near!, p[0], p[1]) : NaN;
           if (!(dist[i]! <= near!.radiusKm)) return;
         }
-        if (matchesFilters(d, filters)) allow![i] = 1;
+        if (!matchesFilters(d, base)) return;
+        if (baseAllow) baseAllow[i] = 1;
+        if (matchesFilters(d, rest)) allow![i] = 1;
       });
     }
+    const matchOpts = {
+      fuzzy: req.fuzzy !== false,
+      docText: (d: number, fi: number) => textOf(this.order[d]?.[s.textFields[fi]!]),
+    };
     const m = parsed.onlyStopWords
       ? { ranked: [] as Array<[number, number]>, terms: new Set<string>(), prefixes: [], corrections: new Map() }
-      : engine.match(parsed, allow, {
-          fuzzy: req.fuzzy !== false,
-          docText: (d, fi) => textOf(this.order[d]?.[s.textFields[fi]!]),
-        });
+      : engine.match(parsed, allow, matchOpts);
     let ranked = m.ranked;
     // Ranking boosts multiply BM25 scores of text queries (exactly, over every match).
     if (ranking && parsed.include.length && !sort.length) {
@@ -322,10 +333,21 @@ export class MemoryIndex<D extends Doc = Doc> implements SearchIndex<D> {
     const slice = ranked.slice(start, start + limit);
 
     const facets: Record<string, Record<string, number>> = {};
+    // Disjunctive facets: one more match over the base filters, in the same all-words / partial mode as the results.
+    const wide =
+      disjunctive.length && !parsed.onlyStopWords
+        ? engine.match(parsed, baseAllow, { ...matchOpts, full: !('fallback' in m && m.fallback) }).ranked
+        : [];
+    const others = new Map(disjunctive.map((f) => [f, rest.filter((x) => x.field !== f)]));
     for (const f of facetFields) {
       const col = engine.keywords.get(f)!;
       const c = new Map<string, number>();
-      for (const [d] of ranked) for (const v of col[d] ?? []) c.set(v, (c.get(v) ?? 0) + 1);
+      const own = others.get(f);
+      if (own) {
+        for (const [d] of wide)
+          if (own.length === 0 || matchesFilters(this.order[d]!, own))
+            for (const v of col[d] ?? []) c.set(v, (c.get(v) ?? 0) + 1);
+      } else for (const [d] of ranked) for (const v of col[d] ?? []) c.set(v, (c.get(v) ?? 0) + 1);
       facets[f] = topValues(c, req.facetLimit ?? DEFAULT_FACET_LIMIT);
     }
 

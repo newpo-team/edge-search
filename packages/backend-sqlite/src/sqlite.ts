@@ -19,6 +19,8 @@ import {
   annotate,
   bestCorrection,
   checkFacets,
+  disjunctiveFields,
+  withoutField,
   checkSort,
   decodeCursor,
   DEFAULT_FACET_LIMIT,
@@ -173,6 +175,8 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
   private readyP: Promise<void> | null = null;
   /** Precomputed facet counts exist (learned from a previous response's meta). */
   private statsKnown = false;
+  /** Document count seen by the last search. */
+  private lastDocs = 0;
   private keywordFields: string[];
 
   constructor(o: SqliteIndexOptions<D>) {
@@ -486,7 +490,9 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
     const l = this.layout;
     // two scalar subqueries: SQLite answers a lone min() / max() from the rowid b-tree, but `min(rid), max(rid)` in one
     // SELECT scans every document
-    const [range] = await this.driver.batch([{ sql: `SELECT (SELECT min(rid) FROM ${l.docs}) AS lo, (SELECT max(rid) FROM ${l.docs}) AS hi` }]);
+    const [range] = await this.driver.batch([
+      { sql: `SELECT (SELECT min(rid) FROM ${l.docs}) AS lo, (SELECT max(rid) FROM ${l.docs}) AS hi` },
+    ]);
     const lo = Number(range!.rows[0]?.lo ?? 0);
     const hi = Number(range!.rows[0]?.hi ?? 0);
     const counts = new Map<string, Map<string, number>>();
@@ -498,7 +504,12 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
       // D1 caps a compound SELECT at 5 terms (SQLITE_MAX_COMPOUND_SELECT): UNION at most COMPOUND_MAX fields per statement
       const sqls: string[] = [];
       for (let g = 0; g < fields.length; g += COMPOUND_MAX) {
-        sqls.push(`WITH ${fs.cte} ${fields.slice(g, g + COMPOUND_MAX).map((_, k) => fs.group(g + k)).join(' UNION ALL ')}`);
+        sqls.push(
+          `WITH ${fs.cte} ${fields
+            .slice(g, g + COMPOUND_MAX)
+            .map((_, k) => fs.group(g + k))
+            .join(' UNION ALL ')}`,
+        );
       }
       for (let from = lo - 1; from < hi; from += chunk) {
         // one call per statement: a batch is one transaction, and D1 meters a 10 s window per database
@@ -576,7 +587,11 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
       },
     ]);
     const r = sumRows(res);
-    return { terms: Number(res[0]!.rows[0]?.n ?? 0), rowsRead: total.rowsRead + r.rowsRead, rowsWritten: total.rowsWritten + r.rowsWritten };
+    return {
+      terms: Number(res[0]!.rows[0]?.n ?? 0),
+      rowsRead: total.rowsRead + r.rowsRead,
+      rowsWritten: total.rowsWritten + r.rowsWritten,
+    };
   }
 
   /** Streams every stored document in insertion order (backups / exports), `pageSize` rows per round trip. */
@@ -639,6 +654,7 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
       pinned,
       near,
       ranking: ranking && parsed.include.length && !sort.length ? ranking : null,
+      disjunctive: disjunctiveFields(req, facetFields, filters),
     };
 
     let plan = this.plan(ctx, exp);
@@ -908,19 +924,16 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
     return `bm25(${[...this.resolved.weights.map((w) => w.toFixed(4)), '0'].join(', ')})`;
   }
 
-  /** Builds the statements of one search and a reader for their results. */
-  private plan(ctx: QueryCtx, exp: Expansion): Plan {
+  /**
+   * The window part of a search: the `window` most recent matches give the count (exact, or extrapolated over the id
+   * range) and facet counts (exact, scaled, or the precomputed whole-index counts for unfiltered queries). `ctx` may
+   * carry relaxed filters (a disjunctive facet is counted under every filter except its own).
+   */
+  private windowPart(ctx: QueryCtx, exp: Expansion, facetFields: readonly string[]): WindowPart {
     const l = this.layout;
     const W = this.opts.window;
     const m = this.matchExpr(ctx, exp);
     const hasRange = ctx.filters.some((f) => f.op === 'range') || !!ctx.near;
-    const hasText = exp.alts.length > 0;
-    const stmts: SqlStatement[] = [];
-
-    // 1. meta: data version, document count.
-    stmts.push({ sql: `SELECT key, value FROM ${l.meta} WHERE key IN ('version', 'docs', 'facets_at')` });
-
-    // 2. window: count, id range, facets.
     const wp: unknown[] = [];
     let windowSql: string;
     if (m) {
@@ -939,31 +952,102 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
     const facetLimit = ctx.req.facetLimit ?? DEFAULT_FACET_LIMIT;
     const unfiltered = !m && !hasRange;
     // Precomputed whole-index facets serve an unfiltered query; once we know they exist, skip the window entirely.
-    const useStats = unfiltered && ctx.facetFields.length > 0;
-    const windowFacets = ctx.facetFields.length > 0 && !(useStats && this.statsKnown);
+    const useStats = unfiltered && facetFields.length > 0;
+    // (Only when the index was last seen larger than the window: a small index is counted exactly in the window.)
+    const windowFacets = facetFields.length > 0 && !(useStats && this.statsKnown && this.lastDocs > W);
     const needWindow = !unfiltered || windowFacets;
-    const at = { window: -1, stats: -1, hits: -1 };
+    const statements: SqlStatement[] = [];
+    let atWindow = -1;
+    let atStats = -1;
     const head = `(SELECT max(rid) FROM ${l.docs}) AS mx, (SELECT min(rid) FROM ${l.docs}) AS mn`;
     if (needWindow) {
       let wsql: string;
       if (windowFacets) {
         // One pass over the window extracts every facet value (json_each only for array-valued fields).
-        const fs = facetSql(ctx.facetFields, `(${windowSql}) m JOIN ${l.docs} d ON d.rid = m.rid`);
+        const fs = facetSql(facetFields, `(${windowSql}) m JOIN ${l.docs} d ON d.rid = m.rid`);
         wsql = `WITH ${fs.cte} SELECT 'n' AS k, NULL AS v, count(*) AS n, min(rid) AS r, ${head} FROM fv`;
-        ctx.facetFields.forEach((_, i) => {
+        facetFields.forEach((_, i) => {
           wsql += ` UNION ALL SELECT k, v, n, NULL, NULL, NULL FROM (${fs.group(i)} ORDER BY 3 DESC, 2 LIMIT ?)`;
         });
       } else wsql = `SELECT 'n' AS k, NULL AS v, count(*) AS n, min(rid) AS r, ${head} FROM (${windowSql})`;
-      at.window = stmts.length;
-      stmts.push({ sql: wsql, params: [...wp, ...(windowFacets ? ctx.facetFields.map(() => facetLimit) : [])] });
+      atWindow = statements.length;
+      statements.push({ sql: wsql, params: [...wp, ...(windowFacets ? facetFields.map(() => facetLimit) : [])] });
     }
     if (useStats) {
-      at.stats = stmts.length;
-      stmts.push({
+      atStats = statements.length;
+      statements.push({
         sql: `SELECT field AS k, value AS v, n FROM ${l.facets} WHERE field IN (SELECT value FROM json_each(?)) ORDER BY n DESC, value`,
-        params: [JSON.stringify(ctx.facetFields)],
+        params: [JSON.stringify(facetFields)],
       });
     }
+    const read = (res: SqlResult[], meta: Map<string, unknown>): WindowResult => {
+      const docs = Number(meta.get('docs') ?? 0);
+      const win = atWindow >= 0 ? res[atWindow]!.rows : [];
+      const head = win.find((x) => x.k === 'n') ?? { n: docs, r: 0, mx: 0, mn: 0 };
+      const n = Number(head.n);
+      const complete = atWindow >= 0 ? n <= W : docs <= W;
+      let total: number;
+      let totalExact = true;
+      if (unfiltered) total = docs;
+      else if (complete) total = n;
+      else {
+        // Extrapolate from the window: W matches found in rids [r, mx] → density × whole rid range.
+        const r = Number(head.r);
+        const mx = Number(head.mx);
+        const mn = Number(head.mn);
+        total = Math.round(W * ((mx - mn + 1) / Math.max(1, mx - r + 1)));
+        total = Math.max(W + 1, Math.min(total, docs));
+        totalExact = false;
+      }
+      let facets: Record<string, Record<string, number>> = {};
+      let facetsExact = complete;
+      const statsRows = atStats >= 0 ? res[atStats]!.rows : [];
+      const hasStats = useStats && meta.get('facets_at') != null;
+      facetFields.forEach((f, i) => {
+        const rows =
+          hasStats && (!complete || atWindow < 0)
+            ? statsRows.filter((x) => x.k === f)
+            : win.filter((x) => x.k === `f${i}`);
+        facets[f] = topValues(
+          rows.map((x) => [String(x.v), Number(x.n)] as [string, number]),
+          facetLimit,
+        );
+      });
+      if (!complete && !hasStats) {
+        facets = scaleFacets(facets, total / W);
+        facetsExact = false;
+      }
+      if (hasStats && (!complete || atWindow < 0)) facetsExact = false; // as of the last refreshStats()
+      return { total, totalExact, facets, facetsExact, complete };
+    };
+    return { m, hasRange, windowSql, wp, statements, read };
+  }
+
+  /** Builds the statements of one search and a reader for their results. */
+  private plan(ctx: QueryCtx, exp: Expansion): Plan {
+    const l = this.layout;
+    const stmts: SqlStatement[] = [];
+    const hasText = exp.alts.length > 0;
+
+    // 1. meta: data version, document count.
+    stmts.push({ sql: `SELECT key, value FROM ${l.meta} WHERE key IN ('version', 'docs', 'facets_at')` });
+
+    // 2. window: count, id range, facets. Disjunctive facets get their own window under relaxed filters (same trip).
+    const disjunctive = ctx.disjunctive;
+    const main = this.windowPart(
+      ctx,
+      exp,
+      ctx.facetFields.filter((f) => !disjunctive.includes(f)),
+    );
+    const { m, hasRange, windowSql, wp } = main;
+    const parts: Array<{ part: WindowPart; at: number }> = [{ part: main, at: stmts.length }];
+    stmts.push(...main.statements);
+    for (const f of disjunctive) {
+      const part = this.windowPart({ ...ctx, filters: withoutField(ctx.filters, f) }, exp, [f]);
+      parts.push({ part, at: stmts.length });
+      stmts.push(...part.statements);
+    }
+    const at = { hits: -1 };
 
     // 3. hits.
     const hp: unknown[] = [];
@@ -1034,46 +1118,17 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
     const read = (res: SqlResult[]): PlanResult => {
       const meta = new Map(res[0]!.rows.map((x) => [String(x.key), x.value]));
       if (meta.get('facets_at') != null) this.statsKnown = true;
-      const docs = Number(meta.get('docs') ?? 0);
-      const win = at.window >= 0 ? res[at.window]!.rows : [];
-      const head = win.find((x) => x.k === 'n') ?? { n: docs, r: 0, mx: 0, mn: 0 };
-      const n = Number(head.n);
-      const complete = at.window >= 0 ? n <= W : docs <= W;
-      let total: number;
-      let totalExact = true;
-      if (!m && !hasRange) total = docs;
-      else if (complete) total = n;
-      else {
-        // Extrapolate from the window: W matches found in rids [r, mx] → density × whole rid range.
-        const r = Number(head.r);
-        const mx = Number(head.mx);
-        const mn = Number(head.mn);
-        total = Math.round(W * ((mx - mn + 1) / Math.max(1, mx - r + 1)));
-        total = Math.max(W + 1, Math.min(total, docs));
-        totalExact = false;
+      this.lastDocs = Number(meta.get('docs') ?? 0);
+      const windows = parts.map(({ part, at: i }) => part.read(res.slice(i, i + part.statements.length), meta));
+      const { total, totalExact, complete } = windows[0]!;
+      const facets: Record<string, Record<string, number>> = {};
+      let facetsExact = true;
+      for (const w of windows) {
+        Object.assign(facets, w.facets);
+        facetsExact &&= w.facetsExact;
       }
-      let facets: Record<string, Record<string, number>> = {};
-      let facetsExact = complete;
-      const statsRows = at.stats >= 0 ? res[at.stats]!.rows : [];
-      const hasStats = useStats && meta.get('facets_at') != null;
-      ctx.facetFields.forEach((f, i) => {
-        if (hasStats && !complete) {
-          facets[f] = topValues(
-            statsRows.filter((x) => x.k === f).map((x) => [String(x.v), Number(x.n)] as [string, number]),
-            facetLimit,
-          );
-        } else {
-          facets[f] = topValues(
-            win.filter((x) => x.k === `f${i}`).map((x) => [String(x.v), Number(x.n)] as [string, number]),
-            facetLimit,
-          );
-        }
-      });
-      if (!complete && !hasStats) {
-        facets = scaleFacets(facets, total / W);
-        facetsExact = false;
-      }
-      if (!complete && hasStats) facetsExact = false; // as of the last refreshStats()
+      // Requested order.
+      const ordered = Object.fromEntries(ctx.facetFields.map((f) => [f, facets[f] ?? {}]));
       let hitRows = res[at.hits]!.rows;
       if (kind === 'rank' && ctx.ranking) {
         const rk = ctx.ranking;
@@ -1109,7 +1164,7 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
         hasMore,
         total,
         totalExact,
-        facets,
+        facets: ordered,
         facetsExact,
         version: String(meta.get('version') ?? '0'),
         needsBroadSort: kind === 'sort' && !!m && !complete,
@@ -1257,6 +1312,8 @@ interface QueryCtx {
   after: CursorState | null;
   req: SearchRequest;
   mode: 'and' | 'or';
+  /** Facet fields counted under relaxed filters (each without its own field's conditions). */
+  disjunctive: string[];
 }
 
 interface PlanRow {
@@ -1265,6 +1322,26 @@ interface PlanRow {
   score: number;
   sort?: Array<number | string | null>;
   cursor: CursorState;
+}
+
+interface WindowResult {
+  total: number;
+  totalExact: boolean;
+  facets: Record<string, Record<string, number>>;
+  facetsExact: boolean;
+  /** The window held every match. */
+  complete: boolean;
+}
+
+interface WindowPart {
+  /** FTS5 MATCH expression (null: no text and no keyword filters). */
+  m: string | null;
+  hasRange: boolean;
+  /** SELECT of the window's rids, and its parameters. */
+  windowSql: string;
+  wp: unknown[];
+  statements: SqlStatement[];
+  read: (res: SqlResult[], meta: Map<string, unknown>) => WindowResult;
 }
 
 interface PlanResult {

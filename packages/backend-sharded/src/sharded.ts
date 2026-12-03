@@ -20,6 +20,7 @@ import {
   pinRanking,
   resolveRanking,
   checkFacets,
+  disjunctiveFields,
   checkSort,
   normalizeFilters,
   compareValues,
@@ -168,10 +169,10 @@ export class ShardedIndex<D extends Doc = Doc> implements SearchIndex<D> {
   async search(req: SearchRequest = {}): Promise<SearchResponse<D>> {
     const t0 = now();
     // Validate here: a caller error must not look like a failing shard.
-    normalizeFilters(this.resolved, req.filters);
+    const filters = normalizeFilters(this.resolved, req.filters);
     checkSort(this.resolved, req.sort, checkNear(this.resolved, req.near));
     resolveRanking(this.resolved, req);
-    checkFacets(this.resolved, req.facets);
+    disjunctiveFields(req, checkFacets(this.resolved, req.facets), filters);
     const { limit, page, offset } = paging(req);
     const key = queryKey(req);
     const after = req.cursor ? decodeCursor<ShardCursor>(key, req.cursor) : null;

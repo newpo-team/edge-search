@@ -12,7 +12,8 @@ Known limits and trade-offs, by backend. Most are deliberate — each one keeps 
 - **Synonyms**: single-word ↔ single-word, applied at query time.
 - **Phrases** in arrays: array values are joined, so a phrase can match across two adjacent values.
 - **Sorting** compares strings by code unit (case-sensitive); store a lower-cased copy for case-insensitive order.
-- **No disjunctive facets** (counts that ignore the facet's own filter) — run a second request without that filter.
+- **Disjunctive facets** on the sqlite backend cost one more window per disjunctive facet with an active filter (see
+  api.md); their counts are window estimates like every other facet beyond `window` matches.
 - **Geo**: one point per document; distances use the equirectangular approximation (see ranking.md).
 
 ## memory
