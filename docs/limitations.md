@@ -108,6 +108,10 @@ Known limits and trade-offs, by backend. Most are deliberate — each one keeps 
 - **Merges re-analyze stored documents**: `stored` must include every indexed field for `compact()` / `merge` to run.
   In-Worker compaction only runs merges up to `maxMergeDocs` live documents; larger ones need the CLI.
 - **Keyword values and ids** are matched by value (filters) and by two 53-bit hashes (ids) — collisions are negligible.
+- **Prefixes shorter than `minPrefixLength` (3)** match whole words only; a completion expands to the 50 most frequent
+  terms, each read in every segment.
+- **A cold broad query can issue thousands of R2 reads** (e.g. many completions × many segments): raise the Worker's
+  `limits.subrequests` (default 10,000 per invocation on Workers Paid) or keep segments few and large.
 - **Max 2^31 documents per segment**; page × limit ≤ 10,000 (use cursors beyond).
 
 ## worker

@@ -4,7 +4,7 @@
   "name": "es-bench-segments",
   "main": "src/index.ts",
   "compatibility_date": "2026-11-01",
-  "limits": { "cpu_ms": 300000 },
+  "limits": { "cpu_ms": 300000, "subrequests": 100000 },
   "observability": { "enabled": false },
   "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "es-bench-segments" }],
 }
