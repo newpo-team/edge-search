@@ -18,6 +18,7 @@
 import {
   annotate,
   bestCorrection,
+  FIRST_LETTER_MIN_LENGTH,
   checkFacets,
   disjunctiveFields,
   withoutField,
@@ -78,6 +79,7 @@ import {
   ftsQuote,
   indexStatement,
   jsonPath,
+  termsLead2Index,
   kwToken,
   layout,
   type Layout,
@@ -128,6 +130,11 @@ export interface SqliteIndexOptions<D extends Doc = Doc> {
    * (default) or `'reindex'` (re-tokenize every stored document while opening — rows written ≈ 2 × documents).
    */
   onSchemaChange?: 'throw' | 'reindex';
+  /**
+   * Correct typos in the first letter of a word (≥ 5 letters) when no same-first-letter correction exists — one more
+   * round trip for those queries only. Default true.
+   */
+  firstLetterTypos?: boolean;
 }
 
 /** What `stats()` reports. */
@@ -161,6 +168,8 @@ interface Expansion {
 
 const MIGRATIONS: Record<number, (l: Layout) => SqlStatement[]> = {
   // 1: initial layout (created by createStatements).
+  // 2: second candidate key on the typo vocabulary (first-letter typos); filled by the next refreshTerms().
+  2: (l) => [{ sql: `ALTER TABLE ${l.terms} ADD COLUMN lead2 TEXT` }, termsLead2Index(l)],
 };
 
 export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
@@ -195,6 +204,7 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
       batchDocs: Math.max(1, o.batchDocs ?? 500),
       chunksPerTrip: Math.max(1, o.chunksPerTrip ?? 4),
       onSchemaChange: o.onSchemaChange ?? 'throw',
+      firstLetterTypos: o.firstLetterTypos ?? true,
     };
     this.layout = layout(o.name, this.resolved, this.opts.indexSortable);
     this.keywordFields = [...this.resolved.filterable];
@@ -570,7 +580,7 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
         { sql: `DELETE FROM ${l.terms} WHERE ${leadWhere}`, params: bounds },
         {
           sql:
-            `INSERT INTO ${l.terms} (lead, len, term, df) SELECT substr(term, 1, 1), length(term), term, max(doc) FROM ${l.vcol} ` +
+            `INSERT INTO ${l.terms} (lead, len, term, df, lead2) SELECT substr(term, 1, 1), length(term), term, max(doc), substr(term, 2, 1) FROM ${l.vcol} ` +
             `WHERE ${where} AND col != 'kw' AND length(term) >= 4 GROUP BY term HAVING max(doc) >= ?`,
           params: [...bounds, minDocs],
         },
@@ -832,6 +842,44 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
       const best = bestCorrection(m.term, cands);
       if (best) out.set(m.term, best.term);
     });
+    // A typo in the first letter: only for words nothing with the same first letter corrects (one more round trip,
+    // only for those queries). Candidates come from the second key (second letter = typed second letter for a
+    // substitution, = typed first letter for a deletion) and from the first-letter key at the typed second letter
+    // (insertion, swap). Without refreshTerms() only the latter is possible (fts5vocab is ordered by term).
+    const cross = this.opts.firstLetterTypos
+      ? missing.filter((m) => !out.has(m.term) && [...m.term].length >= FIRST_LETTER_MIN_LENGTH)
+      : [];
+    if (cross.length) {
+      const per = refreshed ? 2 : 1;
+      const stmts2: SqlStatement[] = [];
+      for (const m of cross) {
+        const [t0, t1] = [...m.term] as [string, string];
+        const b = typoBudget(m.term.length);
+        const lens = [m.term.length - b, m.term.length + b];
+        if (refreshed) {
+          stmts2.push({
+            sql: `SELECT term, df FROM ${l.terms} WHERE lead = ? AND len BETWEEN ? AND ? LIMIT ${CROSS_CAP}`,
+            params: [t1, ...lens],
+          });
+          stmts2.push({
+            sql: `SELECT term, df FROM ${l.terms} WHERE lead2 IN (?, ?) AND len BETWEEN ? AND ? LIMIT ${CROSS_CAP}`,
+            params: [t1, t0, ...lens],
+          });
+        } else
+          stmts2.push({
+            sql: `SELECT term, max(doc) AS df FROM (SELECT term, doc FROM ${l.vcol} WHERE term >= ? AND term < ? AND col != 'kw' LIMIT 20000) WHERE length(term) BETWEEN ? AND ? GROUP BY term`,
+            params: [t1, t1 + '\uffff', ...lens],
+          });
+      }
+      const res2 = await run(stmts2);
+      cross.forEach((m, i) => {
+        const cands = res2
+          .slice(i * per, i * per + per)
+          .flatMap((r) => r.rows.map((x) => ({ term: String(x.term), df: Number(x.df) })));
+        const best = bestCorrection(m.term, cands, { firstLetter: true });
+        if (best) out.set(m.term, best.term);
+      });
+    }
     return out;
   }
 
@@ -1290,6 +1338,9 @@ function facetSql(fields: readonly string[], from: string): { cte: string; group
     },
   };
 }
+
+/** Safety bound on first-letter typo candidates per statement (rows read), like the live-vocabulary scan's. */
+const CROSS_CAP = 20_000;
 
 /** Most SELECTs one compound statement may hold on D1 (its SQLITE_MAX_COMPOUND_SELECT is 5). */
 const COMPOUND_MAX = 4;

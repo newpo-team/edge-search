@@ -85,6 +85,18 @@ export function runContract(name: string, make: Factory, caps: Capabilities = {}
       expect(await ids(b, { q: 'synthsia', fuzzy: false })).toEqual([]);
     });
 
+    it('corrects a typo in the first letter when nothing with the right first letter fits', async () => {
+      const b = await make(schema, products);
+      // Swapped first two letters, and an extra first letter: candidates keyed by the typed second letter.
+      const swap = await b.search({ q: 'ysnthesia' });
+      expect(swap.hits[0]?.id).toBe('synthesia');
+      expect(swap.suggestion).toBe('synthesia');
+      expect((await b.search({ q: 'xsynthesia' })).hits[0]?.id).toBe('synthesia');
+      // Words under 5 letters never get a first-letter correction; fuzzy: false turns typos off.
+      expect(await ids(b, { q: 'xkling', fuzzy: false })).toEqual([]);
+      expect(await ids(b, { q: 'ilng' })).toEqual([]);
+    });
+
     it('requires every word, falls back to partial matches only when nothing matches all', async () => {
       const b = await make(schema, products);
       expect(await ids(b, { q: 'avatar podcast' })).toEqual(['descript']);

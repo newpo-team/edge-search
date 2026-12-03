@@ -7,5 +7,4 @@ Planned, roughly in order. Contributions welcome — open an issue first for any
 - **Multi-point geo** (several locations per document) and polygon filters.
 - **Global statistics for shards** — optional exact IDF across shards (see [sharding.md](sharding.md)).
 - **Per-key index scopes and rate limits** in the worker.
-- **Typo tolerance for the first letter** (a second candidate key on the vocabulary table).
 - **`segments` backend** for 100M+ documents — immutable index segments in R2 ([design](segments-design.md)).

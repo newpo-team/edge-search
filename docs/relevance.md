@@ -38,6 +38,23 @@ Notes:
 - A 60-document set is a regression guard and a sanity check, not a substitute for judging your own queries on your
   own data: log real queries, label the top 10 of a sample, and extend `corpus.ts` / `judgments`.
 
+## Typos in the first letter
+
+`firstLetterJudgments` (corpus.ts) holds six queries with a first-letter typo — substituted (`xubernetes`), dropped
+(`harmacist`, `mechanical ngineer`), inserted (`eregistered nurse`), swapped (`osftware engineer`, `gneomics`) — judged
+like their correct forms. `pnpm relevance` reports them separately (sqlite vocabularies refreshed with
+`refreshTerms()`, as the maintenance cron does), and CI requires NDCG@10 ≥ 0.85.
+
+| Backend             | NDCG@10 before → after | P@5 before → after | MRR before → after |
+| ------------------- | ---------------------- | ------------------ | ------------------ |
+| memory              | 0.474 → 0.890          | 0.444 → 0.900      | 0.413 → 0.792      |
+| sqlite (FTS5)       | 0.457 → 0.949          | 0.444 → 0.967      | 0.389 → 0.833      |
+| sharded, 4 × sqlite | 0.428 → 0.949          | 0.444 → 0.933      | 0.417 → 0.889      |
+
+The main judged set is unchanged by first-letter corrections (they only run when nothing with the right first letter
+fits). The memory backend's weakest is `osftware engineer`: it expands every vocabulary term within reach and weights
+typo matches down, so short postings mentioning "engineer" compete.
+
 ## Boosts and geo
 
 `bench/relevance/boosts.ts` adds three checks (run by `pnpm relevance` and guarded in CI):

@@ -8,7 +8,9 @@ Known limits and trade-offs, by backend. Most are deliberate — each one keeps 
   Porter stemming, so `running` ≠ `run`). Other languages work with `stopWords: false, stemming: false`; scripts
   without spaces are segmented with `Intl.Segmenter` (dictionary quality varies; `cjk: 'bigrams'` trades index size for
   recall). Words like `C++`, `C#`, `.NET` lose their symbols (`c`, `net`) — add synonyms or a normalized keyword field.
-- **Typos**: the first letter must be right; ≤ 2 edits; words under 4 letters are never corrected.
+- **Typos**: ≤ 2 edits; words under 4 letters are never corrected. A typo in the first letter is corrected only in
+  words of ≥ 5 letters, only when no word with the right first letter is within reach, and only when the first-letter
+  edit is a single substitution, deletion, insertion or swap of the first two letters (`xyftware` is not found).
 - **Synonyms**: single-word ↔ single-word, applied at query time.
 - **Phrases** in arrays: array values are joined, so a phrase can match across two adjacent values.
 - **Sorting** compares strings by code unit (case-sensitive); store a lower-cased copy for case-insensitive order.
@@ -45,7 +47,8 @@ Known limits and trade-offs, by backend. Most are deliberate — each one keeps 
 - **Keyword filter tokens are 53-bit hashes**: a collision between two values of the same field is possible in
   theory (≈ 10⁻⁶ for 100k distinct values).
 - **Typo correction needs `refreshTerms()`** for best results (otherwise it scans the live vocabulary, bounded at 20k
-  terms per letter); new words are corrected after the next refresh.
+  terms per letter, and cannot correct a substituted or dropped first letter); new words are corrected after the next
+  refresh. Since the second vocabulary key, `refreshTerms()` writes ≈ 2 rows per kept term (was 1).
 - **D1 limits** apply per statement: 30 s, 2 MB per bound value, 100 KB of SQL. The backend's write chunks and
   maintenance jobs are sized for them.
 

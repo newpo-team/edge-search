@@ -36,26 +36,51 @@ export const typoBudget = (len: number): number => (len < 4 ? 0 : len < 8 ? 1 : 
 /** Score multiplier for a match reached with this many edits (exact 1, one edit 0.6, two 0.4). */
 export const typoWeight = (edits: number): number => (edits <= 0 ? 1 : edits === 1 ? 0.6 : 0.4);
 
+/** Shortest query word whose first letter may be corrected (shorter words have too many 1-edit neighbours). */
+export const FIRST_LETTER_MIN_LENGTH = 5;
+
+/**
+ * Whether `candidate` may be a correction of `term` with an edit at the first letter: substitution (`gngineer`,
+ * same second letter), deletion (`ngineer`: the term's first letter is the candidate's second), insertion or swap
+ * (`negineer`: the term's second letter is the candidate's first). Candidates sharing the first letter are not
+ * first-letter candidates (they are the regular ones). These are the keys the vocabulary lookups use.
+ */
+export function firstLetterCandidate(term: string, candidate: string): boolean {
+  const [t0, t1] = [...term];
+  const [c0, c1] = [...candidate];
+  if (c0 === t0 || t0 === undefined || t1 === undefined) return false;
+  return c1 === t1 || c1 === t0 || c0 === t1;
+}
+
 /**
  * Picks the best correction for `term` among candidate vocabulary terms: the fewest edits, then the most documents,
- * then alphabetical. Candidates must share the first letter (a typo in the first letter is rare and expensive to
- * search for). Returns null when nothing is within the budget.
+ * then alphabetical. By default candidates must share the first letter; with `firstLetter`, candidates with a typo in
+ * the first letter (see {@link firstLetterCandidate}) are accepted too for words of at least
+ * {@link FIRST_LETTER_MIN_LENGTH} letters, and lose ties on edits against same-first-letter candidates. Returns null
+ * when nothing is within the budget.
  */
 export function bestCorrection(
   term: string,
   candidates: Iterable<{ term: string; df: number }>,
+  o: { firstLetter?: boolean } = {},
 ): { term: string; edits: number; df: number } | null {
   const budget = typoBudget(term.length);
   if (!budget) return null;
-  let best: { term: string; edits: number; df: number } | null = null;
+  const cross = !!o.firstLetter && term.length >= FIRST_LETTER_MIN_LENGTH;
+  let best: { term: string; edits: number; df: number; same: boolean } | null = null;
   for (const c of candidates) {
-    if (c.term === term || c.term[0] !== term[0]) continue;
+    if (c.term === term) continue;
+    const same = c.term[0] === term[0];
+    if (!same && !(cross && firstLetterCandidate(term, c.term))) continue;
     const d = boundedDistance(term, c.term, budget);
     if (d > budget) continue;
-    if (!best || d < best.edits || (d === best.edits && (c.df > best.df || (c.df === best.df && c.term < best.term))))
-      best = { term: c.term, edits: d, df: c.df };
+    const better =
+      !best ||
+      d < best.edits ||
+      (d === best.edits && (same !== best.same ? same : c.df > best.df || (c.df === best.df && c.term < best.term)));
+    if (better) best = { term: c.term, edits: d, df: c.df, same };
   }
-  return best;
+  return best && { term: best.term, edits: best.edits, df: best.df };
 }
 
 /**

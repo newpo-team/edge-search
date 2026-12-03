@@ -1,7 +1,8 @@
 /**
  * The in-memory inverted index behind {@link MemoryIndex}: built in one pass, immutable afterwards.
  *
- * Ranking: BM25 per field × field weight; typo matches × 0.6 (1 edit) / 0.4 (2 edits); prefix completions × 0.8;
+ * Ranking: BM25 per field × field weight; typo matches × 0.6 (1 edit) / 0.4 (2 edits) — a first-letter typo only when
+ * no same-first-letter correction exists; prefix completions × 0.8;
  * synonyms × 0.8; documents must match every query term — when none does, documents matching the most terms are
  * returned (score × coverage²); an exact / leading match of the whole query on the head field × 3 / × 1.6.
  *
@@ -10,6 +11,8 @@
 import {
   bm25,
   boundedDistance,
+  FIRST_LETTER_MIN_LENGTH,
+  firstLetterCandidate,
   idf,
   textOf,
   typoBudget,
@@ -328,6 +331,16 @@ export class Engine {
         put(v, typoWeight(dist));
         if (!best || dist < best[1]) best = [v, dist];
       }
+      // A typo in the first letter: only when no same-first-letter correction exists (bounded: one more scan with a
+      // two-character test before the edit distance).
+      if (!best && term.length >= FIRST_LETTER_MIN_LENGTH)
+        for (const v of this.vocab) {
+          if (Math.abs(v.length - term.length) > budget || !firstLetterCandidate(term, v)) continue;
+          const dist = boundedDistance(term, v, budget);
+          if (dist > budget) continue;
+          put(v, typoWeight(dist));
+          if (!best || dist < best[1]) best = [v, dist];
+        }
       if (best) corrections.set(term, best[0]);
     }
     return [...out];
