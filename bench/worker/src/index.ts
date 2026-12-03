@@ -109,7 +109,12 @@ export default {
         const db = env[LAYOUTS[layout]![0]!] as D1Like;
         const t = Date.now();
         const [r] = await db.batch([db.prepare(sql).bind(...(params ?? []))]);
-        return Response.json({ ms: Date.now() - t, rowsRead: r?.meta?.rows_read, rows: (r?.results ?? []).slice(0, 5), n: r?.results?.length });
+        return Response.json({
+          ms: Date.now() - t,
+          rowsRead: r?.meta?.rows_read,
+          rows: (r?.results ?? []).slice(0, 5),
+          n: r?.results?.length,
+        });
       }
       if (url.pathname === '/stats') {
         const out = [];
