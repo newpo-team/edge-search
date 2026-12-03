@@ -772,6 +772,227 @@
       ]
     }
   ],
+  "firstLetter": [
+    {
+      "backend": "memory",
+      "ndcg10": 0.89,
+      "p5": 0.9,
+      "mrr": 0.792,
+      "perQuery": [
+        {
+          "q": "xubernetes",
+          "note": "first letter substituted",
+          "ndcg10": 0.878,
+          "top": [
+            "x11",
+            "se7",
+            "se1",
+            "se6",
+            "x3"
+          ]
+        },
+        {
+          "q": "harmacist",
+          "note": "first letter dropped",
+          "ndcg10": 1,
+          "top": [
+            "hc7",
+            "hc8"
+          ]
+        },
+        {
+          "q": "eregistered nurse",
+          "note": "letter inserted before",
+          "ndcg10": 0.883,
+          "top": [
+            "hc1",
+            "x5",
+            "x13",
+            "hc2",
+            "hc4"
+          ]
+        },
+        {
+          "q": "osftware engineer",
+          "note": "first two letters swapped",
+          "ndcg10": 0.578,
+          "top": [
+            "se5",
+            "x1",
+            "x2",
+            "se2",
+            "x12"
+          ]
+        },
+        {
+          "q": "gneomics",
+          "note": "first two letters swapped",
+          "ndcg10": 1,
+          "top": [
+            "re1",
+            "re2",
+            "re4"
+          ]
+        },
+        {
+          "q": "mechanical ngineer",
+          "note": "first letter dropped, second word",
+          "ndcg10": 1,
+          "top": [
+            "en1",
+            "en2",
+            "en4"
+          ]
+        }
+      ]
+    },
+    {
+      "backend": "sqlite",
+      "ndcg10": 0.949,
+      "p5": 0.967,
+      "mrr": 0.833,
+      "perQuery": [
+        {
+          "q": "xubernetes",
+          "note": "first letter substituted",
+          "ndcg10": 0.878,
+          "top": [
+            "x11",
+            "se7",
+            "se6",
+            "se1",
+            "x3"
+          ]
+        },
+        {
+          "q": "harmacist",
+          "note": "first letter dropped",
+          "ndcg10": 1,
+          "top": [
+            "hc7",
+            "hc8"
+          ]
+        },
+        {
+          "q": "eregistered nurse",
+          "note": "letter inserted before",
+          "ndcg10": 1,
+          "top": [
+            "hc2",
+            "hc4",
+            "hc1",
+            "x5",
+            "x13"
+          ]
+        },
+        {
+          "q": "osftware engineer",
+          "note": "first two letters swapped",
+          "ndcg10": 0.815,
+          "top": [
+            "x12",
+            "se2",
+            "se1",
+            "se3",
+            "se5"
+          ]
+        },
+        {
+          "q": "gneomics",
+          "note": "first two letters swapped",
+          "ndcg10": 1,
+          "top": [
+            "re1",
+            "re4",
+            "re2"
+          ]
+        },
+        {
+          "q": "mechanical ngineer",
+          "note": "first letter dropped, second word",
+          "ndcg10": 1,
+          "top": [
+            "en1",
+            "en2",
+            "en4"
+          ]
+        }
+      ]
+    },
+    {
+      "backend": "sharded 4×sqlite",
+      "ndcg10": 0.949,
+      "p5": 0.933,
+      "mrr": 0.889,
+      "perQuery": [
+        {
+          "q": "xubernetes",
+          "note": "first letter substituted",
+          "ndcg10": 0.834,
+          "top": [
+            "se1",
+            "x11",
+            "se7",
+            "se6",
+            "x3"
+          ]
+        },
+        {
+          "q": "harmacist",
+          "note": "first letter dropped",
+          "ndcg10": 1,
+          "top": [
+            "hc7",
+            "hc8"
+          ]
+        },
+        {
+          "q": "eregistered nurse",
+          "note": "letter inserted before",
+          "ndcg10": 0.974,
+          "top": [
+            "hc2",
+            "hc4",
+            "x5",
+            "hc1",
+            "x13"
+          ]
+        },
+        {
+          "q": "osftware engineer",
+          "note": "first two letters swapped",
+          "ndcg10": 0.888,
+          "top": [
+            "se1",
+            "se3",
+            "se4",
+            "se5",
+            "x12"
+          ]
+        },
+        {
+          "q": "gneomics",
+          "note": "first two letters swapped",
+          "ndcg10": 1,
+          "top": [
+            "re1",
+            "re2",
+            "re4"
+          ]
+        },
+        {
+          "q": "mechanical ngineer",
+          "note": "first letter dropped, second word",
+          "ndcg10": 1,
+          "top": [
+            "en1",
+            "en2",
+            "en4"
+          ]
+        }
+      ]
+    }
+  ],
   "boosts": [
     {
       "backend": "memory",
