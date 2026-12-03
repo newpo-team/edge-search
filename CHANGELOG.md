@@ -62,6 +62,13 @@ All packages share one version.
 
 ### Added
 
+- Typos in the first letter (`xoftware`, `oftware`, `osftware` → software) for words of ≥ 5 letters, when no
+  same-first-letter correction exists. Memory: one more vocabulary scan with a two-letter test; sqlite: a second
+  candidate key on the vocabulary table (`lead2`, indexed `(lead2, len, df)`), read in one extra round trip only for
+  those queries (+350–900 rows on D1 at 50k documents), option `firstLetterTypos` (default true). Relevance: the main
+  judged set is unchanged (NDCG@10 0.918 / 0.931 / 0.933); a new first-letter typo set goes from 0.474 / 0.457 / 0.428
+  to 0.890 / 0.949 / 0.949 (memory / sqlite / sharded), guarded in CI.
+
 - Disjunctive facets: `disjunctiveFacets: true | string[]` counts a facet without the filter on its own field (multi-select
   filter UIs), in the same request and round trip. Memory: one more match pass; sqlite: one more window statement per
   disjunctive facet with an active filter (measured rows read and latency in api.md); sharded: per shard, summed. Worker

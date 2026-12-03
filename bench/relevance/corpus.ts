@@ -452,3 +452,20 @@ export const judgments: Array<{ q: string; rel: Record<string, number>; note: st
   },
   { q: 'python quantitative trading', note: 'partial match fallback', rel: { fi3: 3, ds1: 1, se12: 1 } },
 ];
+
+/**
+ * Typos in the first letter (substitution, deletion, swap, insertion), judged like their correct forms. Kept out of
+ * `judgments` so the main table stays comparable across releases; reported separately by `pnpm relevance`.
+ */
+export const firstLetterJudgments: typeof judgments = [
+  { q: 'xubernetes', note: 'first letter substituted', rel: { se7: 3, se1: 2, se6: 2, x11: 2, x3: 1 } },
+  { q: 'harmacist', note: 'first letter dropped', rel: { hc7: 3, hc8: 1 } },
+  { q: 'eregistered nurse', note: 'letter inserted before', rel: { hc1: 3, hc2: 3, hc4: 3, x13: 1, hc5: 1, x5: 1 } },
+  {
+    q: 'osftware engineer',
+    note: 'first two letters swapped',
+    rel: { se2: 3, se1: 3, se3: 3, x12: 2, se9: 2, se4: 1, se5: 1, x11: 1 },
+  },
+  { q: 'gneomics', note: 'first two letters swapped', rel: { re1: 3, re2: 2, re4: 2 } },
+  { q: 'mechanical ngineer', note: 'first letter dropped, second word', rel: { en1: 3, en2: 3, en4: 1 } },
+];

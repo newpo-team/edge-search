@@ -35,7 +35,7 @@ application can change backend without touching its search calls.
 ## memory backend
 
 An inverted index per text field (term → [doc, tf, …]), BM25 per field × field weight, typo expansion (bounded
-Damerau–Levenshtein over the sorted vocabulary, first letter fixed), prefix completion (binary search in the sorted
+Damerau–Levenshtein over the sorted vocabulary; first-letter typos only when no same-first-letter correction exists), prefix completion (binary search in the sorted
 vocabulary), synonyms, phrase verification against the stored text, AND semantics with a coverage-weighted fallback,
 and a head-field bonus (×3 exact, ×1.6 leading). A write marks the index stale; the next search rebuilds in one pass.
 
@@ -111,7 +111,7 @@ objects, manifests, request bodies under the limit, tests).
 | `<p>_docs`              | `rid INTEGER PRIMARY KEY` (insertion order), `id TEXT UNIQUE`, `body` (stored JSON), `s_<hash>` sort columns (+ optional B-tree indexes)                                      |
 | `<p>_fts`               | FTS5, `content=''`, `contentless_delete=1`, `tokenize='unicode61 remove_diacritics 0'`, `prefix='3'`: columns `t0…tn` (analyzer terms per text field) + `kw` (keyword tokens) |
 | `<p>_vocab`, `<p>_vcol` | `fts5vocab` views (`row`, `col`) — term existence and document frequencies                                                                                                    |
-| `<p>_terms`             | typo-candidate vocabulary keyed by (first letter, length), refreshed by `refreshTerms()`                                                                                      |
+| `<p>_terms`             | typo-candidate vocabulary keyed by (first letter, length) and (second letter, length), refreshed by `refreshTerms()`                                                          |
 | `<p>_facets`            | whole-index facet counts, refreshed by `refreshStats()`                                                                                                                       |
 | `<p>_meta`              | storage format, schema fingerprint, document count, data version                                                                                                              |
 
@@ -155,14 +155,22 @@ match. The planner is built around these two facts:
   candidate query has to OR all of its trigrams (`"eng" OR "ngi" OR … "ner"`); common trigrams (`ing`, `ner`) match
   a large share of the vocabulary, and since every yielded row is billed, ranking those candidates costs thousands of
   rows per typo. Keying the vocabulary by (first letter, length ± 2) bounds the candidates to a narrow B-tree range
-  (roughly 1–3% of the vocabulary) at the price of not correcting first-letter typos — the same rule the
-  memory backend applies. The trigram tokenizer works on D1 and Durable Objects (verified) if you want substring
+  (roughly 1–3% of the vocabulary).
+- **Typos in the first letter** (words of ≥ 5 letters): only when the same-first-letter candidates give no
+  correction, one more round trip reads a second key: terms whose _second_ letter is the typed second letter
+  (`xoftware` → software) or the typed first letter (`oftware`), and terms whose first letter is the typed second
+  letter (`osftware`, `xsoftware`). Those are B-tree ranges too (an index on `(lead2, len, df)`), each capped at
+  20,000 rows; same-first-letter candidates win ties on edits. Measured on D1 at 50k documents: +350–900 rows read
+  and +1 round trip (≈ +20–30 ms locally) for those queries only; other queries cost exactly what they did. Without
+  `refreshTerms()` only swaps and insertions are found (`fts5vocab` is ordered by term, so the second-letter key
+  needs the table). The trigram tokenizer works on D1 and Durable Objects (verified) if you want substring
   search on a short field.
 - **Partial matches**: when no document matches every word, the query is re-run with OR (`meta.fallback`).
 - **Prefix**: the last word becomes `("eng" OR "eng"*)` — the exact form counts twice in BM25, so "engineer" outranks
   "engineering" while still completing.
 
-Round trips: 1 for most queries, 2 for broad sorted queries and partial-match fallbacks, 3 for typo corrections. On a
+Round trips: 1 for most queries, 2 for broad sorted queries and partial-match fallbacks, 3 for typo corrections (4 for
+a typo in the first letter). On a
 Durable Object the whole search runs inside the object, so round trips are in-process.
 
 ### Migrations

@@ -78,26 +78,26 @@ interface SearchIndex<D> {
 
 ## SearchRequest
 
-| Field               | Default          | Meaning                                                                                                                      |
-| ------------------- | ---------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `q`                 | `''`             | Query text ([syntax](#query-syntax)). Empty = every document passing the filters.                                            |
-| `filters`           | —                | `field → condition` ([filters](#filters)). Conditions on different fields are ANDed.                                         |
-| `facets`            | —                | Facet fields to count over the matched set (not just the page).                                                              |
-| `facetLimit`        | 30               | Max values per facet.                                                                                                        |
-| `disjunctiveFacets` | —                | `true` or facet names: count those facets without the filter on their own field ([disjunctive facets](#disjunctive-facets)). |
-| `sort`              | relevance        | `[{ field, dir?: 'asc' \| 'desc' }]`, tie-breakers in order. Nulls sort last in both directions.                             |
-| `page`              | 1                | 1-based; clamped to the last page.                                                                                           |
-| `limit`             | 20               | 1 … 1000.                                                                                                                    |
-| `cursor`            | —                | From a previous response: the next page, stable under concurrent writes, at any depth.                                       |
-| `fuzzy`             | true             | Typo tolerance: 1 edit for 4–7 letter words, 2 from 8 letters, none below 4; first letter must match.                        |
-| `prefix`            | true             | Complete the last word (search-as-you-type). Send `false` for submitted searches — it is cheaper.                            |
-| `highlight`         | false            | `true` or `{ fields, pre, post, escapeHtml, snippetWords, ellipsis }` → `hit.highlights`.                                    |
-| `matches`           | false            | `hit.matches`: field → matched index terms.                                                                                  |
-| `fields`            | all              | Project `hit.doc` to these fields; `[]` returns no document.                                                                 |
-| `timeoutMs`         | 5000             | Sharded: per-shard time limit (partial results after it).                                                                    |
-| `hitCursors`        | false            | Attach `hit.cursor` (resume after this hit) — used by the sharded backend.                                                   |
-| `boost`             | schema `ranking` | Ranking boosts for this text query, or `false` for plain BM25 ([ranking.md](ranking.md)).                                    |
-| `near`              | —                | `{ lat, lng, radiusKm }`: only documents within the radius (needs `schema.geo`); sort with `{ field: '_distance' }`.         |
+| Field               | Default          | Meaning                                                                                                                           |
+| ------------------- | ---------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `q`                 | `''`             | Query text ([syntax](#query-syntax)). Empty = every document passing the filters.                                                 |
+| `filters`           | —                | `field → condition` ([filters](#filters)). Conditions on different fields are ANDed.                                              |
+| `facets`            | —                | Facet fields to count over the matched set (not just the page).                                                                   |
+| `facetLimit`        | 30               | Max values per facet.                                                                                                             |
+| `disjunctiveFacets` | —                | `true` or facet names: count those facets without the filter on their own field ([disjunctive facets](#disjunctive-facets)).      |
+| `sort`              | relevance        | `[{ field, dir?: 'asc' \| 'desc' }]`, tie-breakers in order. Nulls sort last in both directions.                                  |
+| `page`              | 1                | 1-based; clamped to the last page.                                                                                                |
+| `limit`             | 20               | 1 … 1000.                                                                                                                         |
+| `cursor`            | —                | From a previous response: the next page, stable under concurrent writes, at any depth.                                            |
+| `fuzzy`             | true             | Typo tolerance: 1 edit for 4–7 letter words, 2 from 8 letters, none below 4; first-letter typos from 5 letters (see limitations). |
+| `prefix`            | true             | Complete the last word (search-as-you-type). Send `false` for submitted searches — it is cheaper.                                 |
+| `highlight`         | false            | `true` or `{ fields, pre, post, escapeHtml, snippetWords, ellipsis }` → `hit.highlights`.                                         |
+| `matches`           | false            | `hit.matches`: field → matched index terms.                                                                                       |
+| `fields`            | all              | Project `hit.doc` to these fields; `[]` returns no document.                                                                      |
+| `timeoutMs`         | 5000             | Sharded: per-shard time limit (partial results after it).                                                                         |
+| `hitCursors`        | false            | Attach `hit.cursor` (resume after this hit) — used by the sharded backend.                                                        |
+| `boost`             | schema `ranking` | Ranking boosts for this text query, or `false` for plain BM25 ([ranking.md](ranking.md)).                                         |
+| `near`              | —                | `{ lat, lng, radiusKm }`: only documents within the radius (needs `schema.geo`); sort with `{ field: '_distance' }`.              |
 
 ## Query syntax
 
@@ -209,18 +209,19 @@ await ix.reindex();         // re-tokenize from stored bodies
 for await (const page of ix.export()) …  // all stored documents
 ```
 
-| Option                                       | Default           | Meaning                                                                                                   |
-| -------------------------------------------- | ----------------- | --------------------------------------------------------------------------------------------------------- |
-| `driver`                                     | —                 | `d1Driver(db or db.withSession())`, `durableObjectDriver(ctx.storage)`, `nodeDriver(new DatabaseSync())`. |
-| `name`                                       | —                 | Table prefix (`[A-Za-z][A-Za-z0-9_]*`); several indexes can share a database.                             |
-| `window`                                     | 1000              | Matches examined for counts / facets. Rows read per query scale with it.                                  |
-| `prefixIndex`                                | `[3]`             | FTS5 prefix indexes; `[2, 3]` faster 2-letter prefixes, `false` smallest index.                           |
-| `minPrefixLength`                            | 3                 | Shortest last word that is prefix-completed.                                                              |
-| `indexSortable`                              | true              | B-tree index per sortable field (+1 row written per document each).                                       |
-| `sortScanLimit`                              | 20000             | Broad sorted queries are exact up to this many (estimated) matches; above, sorted within the window.      |
-| `rankWindow`                                 | 0 (off)           | Rank only matches among the most recent N documents (bounds latency on very large shards).                |
-| `batchBytes` / `batchDocs` / `chunksPerTrip` | 256 KiB / 500 / 4 | Write batching (one JSON parameter per statement; D1 allows 2 MB per value).                              |
-| `onSchemaChange`                             | `'throw'`         | `'reindex'` re-tokenizes every document when text / filterable fields change.                             |
+| Option                                       | Default           | Meaning                                                                                                     |
+| -------------------------------------------- | ----------------- | ----------------------------------------------------------------------------------------------------------- |
+| `driver`                                     | —                 | `d1Driver(db or db.withSession())`, `durableObjectDriver(ctx.storage)`, `nodeDriver(new DatabaseSync())`.   |
+| `name`                                       | —                 | Table prefix (`[A-Za-z][A-Za-z0-9_]*`); several indexes can share a database.                               |
+| `window`                                     | 1000              | Matches examined for counts / facets. Rows read per query scale with it.                                    |
+| `prefixIndex`                                | `[3]`             | FTS5 prefix indexes; `[2, 3]` faster 2-letter prefixes, `false` smallest index.                             |
+| `minPrefixLength`                            | 3                 | Shortest last word that is prefix-completed.                                                                |
+| `indexSortable`                              | true              | B-tree index per sortable field (+1 row written per document each).                                         |
+| `sortScanLimit`                              | 20000             | Broad sorted queries are exact up to this many (estimated) matches; above, sorted within the window.        |
+| `rankWindow`                                 | 0 (off)           | Rank only matches among the most recent N documents (bounds latency on very large shards).                  |
+| `batchBytes` / `batchDocs` / `chunksPerTrip` | 256 KiB / 500 / 4 | Write batching (one JSON parameter per statement; D1 allows 2 MB per value).                                |
+| `firstLetterTypos`                           | true              | Correct a typo in the first letter when nothing with the right first letter fits (+1 round trip for those). |
+| `onSchemaChange`                             | `'throw'`         | `'reindex'` re-tokenizes every document when text / filterable fields change.                               |
 
 ### `@edge-search/sharded`
 

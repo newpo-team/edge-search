@@ -7,7 +7,8 @@
  * - `<p>_fts`    — contentless FTS5 table (`contentless_delete=1`): one column per text field holding the analyzer's
  *                  terms (space-joined), plus a `kw` column with hashed keyword tokens used for filters.
  * - `<p>_vocab`, `<p>_vcol` — fts5vocab views of the index (term → document count), for typo checks.
- * - `<p>_terms`  — typo-candidate vocabulary keyed by (first letter, length), refreshed by `refreshTerms()`.
+ * - `<p>_terms`  — typo-candidate vocabulary keyed by (first letter, length) and by (second letter, length) for
+ *                  first-letter typos, refreshed by `refreshTerms()`.
  * - `<p>_facets` — precomputed facet counts over the whole index, refreshed by `refreshStats()`.
  * - `<p>_meta`   — storage format, schema fingerprint, document count, data version.
  *
@@ -17,7 +18,7 @@ import { hash53, type ResolvedSchema } from '@edge-search/core';
 import type { SqlStatement } from './driver.js';
 
 /** Storage format version (bumped when the table layout changes; see MIGRATIONS in sqlite.ts). */
-export const FORMAT = 1;
+export const FORMAT = 2;
 
 export interface Layout {
   meta: string;
@@ -93,8 +94,9 @@ export function createStatements(l: Layout, o: DdlOptions): SqlStatement[] {
     { sql: `CREATE VIRTUAL TABLE IF NOT EXISTS ${l.vocab} USING fts5vocab(${l.fts}, 'row')` },
     { sql: `CREATE VIRTUAL TABLE IF NOT EXISTS ${l.vcol} USING fts5vocab(${l.fts}, 'col')` },
     {
-      sql: `CREATE TABLE IF NOT EXISTS ${l.terms} (lead TEXT NOT NULL, len INTEGER NOT NULL, term TEXT NOT NULL, df INTEGER NOT NULL, PRIMARY KEY (lead, len, term)) WITHOUT ROWID`,
+      sql: `CREATE TABLE IF NOT EXISTS ${l.terms} (lead TEXT NOT NULL, len INTEGER NOT NULL, term TEXT NOT NULL, df INTEGER NOT NULL, lead2 TEXT, PRIMARY KEY (lead, len, term)) WITHOUT ROWID`,
     },
+    termsLead2Index(l),
     {
       sql: `CREATE TABLE IF NOT EXISTS ${l.facets} (field TEXT NOT NULL, value TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (field, value)) WITHOUT ROWID`,
     },
@@ -105,6 +107,11 @@ export function createStatements(l: Layout, o: DdlOptions): SqlStatement[] {
   ];
   for (const f of l.indexed) out.push(indexStatement(l, f));
   return out;
+}
+
+/** Second candidate key of the typo vocabulary: (second letter, length), covering (df and the primary key ride along). */
+export function termsLead2Index(l: Layout): SqlStatement {
+  return { sql: `CREATE INDEX IF NOT EXISTS ${l.terms}_lead2 ON ${l.terms} (lead2, len, df)` };
 }
 
 export function indexStatement(l: Layout, field: string): SqlStatement {
