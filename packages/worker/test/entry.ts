@@ -11,6 +11,14 @@ const app = createSearchWorker({
     products: { backend: 'd1', d1: ['DB'], schema, public: false },
     sharded: { backend: 'd1', d1: ['SHARD_0', 'SHARD_1'], schema },
     objects: { backend: 'durable-object', binding: 'SHARDS', shards: 2, schema },
+    // moving shard 0 of 2 to another database (copy jobs run in mode off; test/move.test.ts covers the other modes)
+    moving: {
+      backend: 'd1',
+      d1: ['SHARD_0', 'SHARD_1'],
+      table: 'moving',
+      schema,
+      move: { d1: ['MOVE_0', 'SHARD_1'], mode: 'off' },
+    },
     catalog: { backend: 'memory', bucket: 'DATA', source: 'sources/catalog/', schema, public: true },
     hybrid: {
       backend: 'd1',

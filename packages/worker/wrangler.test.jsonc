@@ -8,6 +8,8 @@
     { "binding": "DB", "database_name": "test-db", "database_id": "00000000-0000-0000-0000-000000000000" },
     { "binding": "SHARD_0", "database_name": "test-shard-0", "database_id": "00000000-0000-0000-0000-000000000001" },
     { "binding": "SHARD_1", "database_name": "test-shard-1", "database_id": "00000000-0000-0000-0000-000000000002" },
+    { "binding": "MOVE_0", "database_name": "test-move-0", "database_id": "00000000-0000-0000-0000-000000000003" },
+    { "binding": "MOVE_1", "database_name": "test-move-1", "database_id": "00000000-0000-0000-0000-000000000004" },
   ],
   "durable_objects": { "bindings": [{ "name": "SHARDS", "class_name": "SearchShard" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["SearchShard"] }],

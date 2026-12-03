@@ -19,11 +19,29 @@ All packages share one version.
   `refreshStats()`) and estimated from the rowid density until then. The window now applies only to broad queries
   (more matches than `window`); narrow queries are ranked in full, and a broad query whose window can't fill the page
   is re-ranked without it. Responses ranked within the window carry `meta.rankWindowed: true`.
+- sqlite: extrapolated `total` (and the scaled facet counts of broad queries) used the rowid span, not the document
+  count: on shards where deletes left gaps in the rowids, totals of queries matching more than `window` documents came
+  out too high (a production shard with 572k documents over 769k rowids: 1.34×; a test shard with 2,666 documents over
+  4,000 rowids: 997 for 666 matches). `refreshStats()` now also stores a rowid → document-count histogram (256
+  buckets, counted in its existing pass; with no facet fields it now reads every document once), and the estimate
+  counts the documents the window spans with it (same test: 665). Each isolate reads the histogram once per refresh,
+  only in a broad search (+1 row there); other searches read no extra rows (checked on D1). Until the first refresh
+  the rowids are assumed gap-free, as before.
 - sqlite: a sort cursor whose key value is NULL before the last sort key bound one parameter too many ("column index
   out of range" on the next page).
 
 ### Added
 
+- Moving shards online: `DualWriteIndex` (core; modes `off` / `dual` / `new`, reads from a chosen side) and
+  `compareSearches` (the same searches on two indexes: totals, top-N ids, facets); sqlite `exportRows` /
+  `exportPages({ after })` / `export({ after })` (resumable, rowid order), `getRows`, `sampleRows`, `copyable()`;
+  `moveChunk` jobs `copy` (keeps the source's rowid order, so "newest" stays the same), `reconcile` (missing /
+  changed written, extras removed), `verify` (ids both ways, bodies, an (id, body) digest per side, counters),
+  `pruneChunk`, `sampleCheck` — bounded chunks with a JSON cursor. Worker: index option `move` on `d1` indexes
+  (same shard count or N → k × N), `GET /move`, `POST /move/copy | reconcile | verify | prune` (cursor re-entry or
+  `queue: true`), `/move/sample`, `/move/compare`, RPC `move()`. Procedure and N → 2N resharding in
+  docs/sharding.md. Tests: node:sqlite units, the contract over `DualWriteIndex` (sqlite, and D1 → Durable Objects),
+  D1 moves in every mode and an in-place 2 → 4 reshard.
 - Disjunctive facets: `disjunctiveFacets: true | string[]` counts a facet without the filter on its own field
   (multi-select filter UIs), in the same request and round trip. Memory: one more match pass; sqlite: one more window
   statement per disjunctive facet with an active filter (measured rows read and latency in api.md); sharded: per

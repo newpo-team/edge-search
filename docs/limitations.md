@@ -39,7 +39,10 @@ Known limits and trade-offs, by backend. Most are deliberate — each one keeps 
   the most recent N documents; refresh its boundary with `refreshStats()` / `refreshRankWindow()`).
 - **Approximate counts beyond the window**: `total` is extrapolated and facet counts are scaled when a query matches
   more than `window` documents (flags `totalExact` / `facetsExact`). Raise `window` for exactness at a cost in rows
-  read.
+  read. The extrapolation counts documents with the histogram from the last `refreshStats()`; before the first refresh
+  (or the first broad search after it, per isolate) it assumes rowids without gaps, which overestimates totals on
+  shards where deletes left gaps (1.5× on a test shard with a third of its rowids empty). It also assumes a query's
+  matches are spread evenly over insertion order: a term that only recent documents carry is overestimated.
 - **Sorted broad queries**: exact up to `sortScanLimit` matches, sorted within the window beyond it
   (`meta.sortExact: false`). With a B-tree index on the first sort key (`indexSortable`), the index is walked and
   stops once the page is complete (rows read ≈ matches + a few thousand index entries); otherwise every match is
@@ -69,6 +72,17 @@ Known limits and trade-offs, by backend. Most are deliberate — each one keeps 
 - Scores use per-shard statistics (see sharding.md). Ties are broken by shard, not insertion order.
 - Changing the number of shards needs a backfill (doubling moves half of each shard).
 
+## moving shards
+
+- The copy rebuilds documents from their stored bodies: a schema whose `stored` leaves out indexed fields can't be
+  moved this way (re-ingest from the source data).
+- `verify` while writes continue can report differences that a second reconcile + verify clears; it compares the
+  stored bodies, not the FTS rows (the target's are rebuilt from the bodies with the same analyzer).
+- Resharding with these tools supports N → k × N. In-place resharding double-counts moved documents between the
+  read switch and the end of the prune; shrinking goes through export + ingest.
+- Documents written to the target during the copy (dual writes on first) get rowids before older documents copied
+  later; copy first, then dual, keeps the order exact.
+
 ## worker
 
 - Memory indexes are read-only through the API (rebuilt from their R2 source).
@@ -78,5 +92,6 @@ Known limits and trade-offs, by backend. Most are deliberate — each one keeps 
   loads through R2 as well.
 - `refreshStats()` holds one counter per distinct facet value; a facet over millions of distinct values (ids, URLs)
   costs memory proportional to them — facet on bounded fields.
+- Shard moves (`move`) are for `d1` indexes; Durable Object shards move through `/export` + `/ingest`.
 - Rate limits are Cloudflare's Rate Limiting binding: per location, eventually consistent, 10 or 60 s periods —
   approximate abuse protection, not exact quotas. Anonymous limits key on the client IP.

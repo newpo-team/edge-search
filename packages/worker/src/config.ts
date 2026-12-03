@@ -73,6 +73,23 @@ export interface D1IndexConfig extends BaseIndexConfig {
   /** Read through D1 sessions (`withSession('first-unconstrained')`) so reads can use read replicas. */
   readReplicas?: boolean;
   sqlite?: SqliteTuning;
+  /** Move shards to other databases, or reshard N → k × N, while serving (docs/sharding.md). */
+  move?: MoveConfig;
+}
+
+/**
+ * A new layout for a D1 index and how far the switch to it has gone. Shards whose binding (and table) is the same in
+ * both layouts are not copied and not written twice.
+ */
+export interface MoveConfig {
+  /** The new layout's D1 binding names, in shard order: as many as `d1` (moving shards) or a multiple (resharding). */
+  d1: string[];
+  /** Table prefix in the new databases (default: the index's). */
+  table?: string;
+  /** `off`: old layout only (copy jobs can run); `dual`: writes to both, reads from `readFrom`; `new`: new layout only. */
+  mode: 'off' | 'dual' | 'new';
+  /** Which layout answers reads in `dual` mode (default `old`). */
+  readFrom?: 'old' | 'new';
 }
 
 /** N SQLite-backed Durable Objects of the `SearchShard` class. */
@@ -148,6 +165,19 @@ export function checkConfig(c: SearchWorkerConfig): SearchWorkerConfig {
     if (ix.backend === 'memory' && (!ix.bucket || typeof ix.source !== 'string'))
       throw new Error(`index ${name}: memory needs bucket and source`);
     if (!['d1', 'durable-object', 'memory'].includes(ix.backend)) throw new Error(`index ${name}: unknown backend`);
+    const mv = (ix as { move?: MoveConfig }).move;
+    if (mv) {
+      if (ix.backend !== 'd1') throw new Error(`index ${name}: move needs the d1 backend`);
+      if (!Array.isArray(mv.d1) || !mv.d1.length) throw new Error(`index ${name}: move.d1 needs binding names`);
+      if (mv.d1.length % ix.d1.length)
+        throw new Error(
+          `index ${name}: move.d1 must have as many shards as d1 or a multiple (fewer shards: export to R2 and ingest)`,
+        );
+      if (!['off', 'dual', 'new'].includes(mv.mode))
+        throw new Error(`index ${name}: move.mode must be off, dual or new`);
+      if (mv.readFrom !== undefined && !['old', 'new'].includes(mv.readFrom))
+        throw new Error(`index ${name}: move.readFrom must be old or new`);
+    }
     if (ix.hybrid) {
       if (!Array.isArray(ix.hybrid.spaces) || !ix.hybrid.spaces.length)
         throw new Error(`index ${name}: hybrid needs at least one space`);

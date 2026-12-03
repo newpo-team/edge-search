@@ -5,8 +5,9 @@
  * - **Relevance** comes from FTS5's own `ORDER BY rank` with per-field BM25 weights. D1 bills only the rows FTS5 hands
  *   back (≈ the page size), but FTS5 scores every match internally, so latency grows with the match count.
  * - **Counts and facets** come from a *window*: the `window` most recently inserted matches (default 1,000). When a
- *   query matches fewer, counts and facets are exact; otherwise `total` is extrapolated from the window's density over
- *   the id range and facet counts are scaled from the window (`totalExact` / `facetsExact` = false). This bounds rows
+ *   query matches fewer, counts and facets are exact; otherwise `total` is extrapolated from the share of documents
+ *   the window spans (a rowid → document-count histogram stored by `refreshStats()`) and facet counts are scaled from
+ *   the window (`totalExact` / `facetsExact` = false). This bounds rows
  *   read per query at roughly `window × (1 + facets)` however broad the query is.
  * - **Sorting** by a field is exact: narrow queries sort the window; broad ones walk the field's B-tree index and probe
  *   FTS5 per row until the page is full.
@@ -146,6 +147,20 @@ export interface SqliteIndexOptions<D extends Doc = Doc> {
 }
 
 /** What `stats()` reports. */
+/** A stored document as the sqlite backend keeps it: rowid (insertion order), id and the stored JSON body text. */
+export interface StoredRow {
+  rid: number;
+  id: string;
+  body: string;
+}
+
+export interface ExportOptions {
+  /** Resume behind this rowid (default 0: from the start). */
+  after?: number;
+  /** Rows per round trip (default 1,000). */
+  pageSize?: number;
+}
+
 export interface SqliteStats {
   docs: number;
   version: number;
@@ -203,6 +218,10 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
   private statsKnown = false;
   /** Document count seen by the last search. */
   private lastDocs = 0;
+  /** `facets_at` seen by the last search (undefined: no search yet). */
+  private lastStatsAt: string | null | undefined = undefined;
+  /** The rowid density histogram (`refreshStats()`), cached per isolate with the `facets_at` it was read under. */
+  private density: { at: string | null; value: Density | null } | null = null;
   private keywordFields: string[];
 
   constructor(o: SqliteIndexOptions<D>) {
@@ -532,8 +551,9 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
 
   /**
    * Recomputes whole-index facet counts (used for facets of an empty, unfiltered query on indexes larger than the
-   * window) and the `rankWindow` boundary (`refreshRankWindow()`). Reads every document once (all facet fields in one
-   * pass), in rowid ranges of `chunk` rows per statement (each statement stays well under D1's 30 s limit) — run it
+   * window), the rowid → document-count histogram that extrapolated totals use (deletes leave gaps in the rowids), and
+   * the `rankWindow` boundary (`refreshRankWindow()`). Reads every document once (all facet fields and the histogram
+   * in one pass), in rowid ranges of `chunk` rows per statement (each statement stays well under D1's 30 s limit) — run it
    * from a cron, not per request.
    */
   async refreshStats(chunk = 200_000): Promise<{ rowsRead: number; rowsWritten: number }> {
@@ -549,19 +569,20 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
     const counts = new Map<string, Map<string, number>>();
     const total = { rowsRead: range!.rowsRead, rowsWritten: 0 };
     const fields = [...this.resolved.facets];
-    if (fields.length) {
-      // One statement per chunk reads each document once for all facet fields.
+    // Documents per rowid bucket (the density histogram behind extrapolated totals), counted in the same pass.
+    const step = Math.max(1, Math.ceil((hi - lo + 1) / DENSITY_BUCKETS));
+    const buckets = new Map<number, number>();
+    if (hi > 0) {
+      // One statement per chunk reads each document once for all facet fields and the histogram.
       const fs = facetSql(fields, `${l.docs} d WHERE d.rid > ? AND d.rid <= ?`);
-      // D1 caps a compound SELECT at 5 terms (SQLITE_MAX_COMPOUND_SELECT): UNION at most COMPOUND_MAX fields per statement
+      const terms = [
+        ...fields.map((_, i) => fs.group(i)),
+        `SELECT 'b' AS k, fv.rid / ${step} AS v, count(*) AS n FROM fv GROUP BY 2`,
+      ];
+      // D1 caps a compound SELECT at 5 terms (SQLITE_MAX_COMPOUND_SELECT): UNION at most COMPOUND_MAX per statement
       const sqls: string[] = [];
-      for (let g = 0; g < fields.length; g += COMPOUND_MAX) {
-        sqls.push(
-          `WITH ${fs.cte} ${fields
-            .slice(g, g + COMPOUND_MAX)
-            .map((_, k) => fs.group(g + k))
-            .join(' UNION ALL ')}`,
-        );
-      }
+      for (let g = 0; g < terms.length; g += COMPOUND_MAX)
+        sqls.push(`WITH ${fs.cte} ${terms.slice(g, g + COMPOUND_MAX).join(' UNION ALL ')}`);
       for (let from = lo - 1; from < hi; from += chunk) {
         // one call per statement: a batch is one transaction, and D1 meters a 10 s window per database
         // folded into the totals one result at a time (no copy of every chunk's rows)
@@ -569,6 +590,10 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
           for (const r of await this.driver.batch([{ sql, params: [from, from + chunk] }])) {
             total.rowsRead += r.rowsRead;
             for (const row of r.rows) {
+              if (row.k === 'b') {
+                buckets.set(Number(row.v), (buckets.get(Number(row.v)) ?? 0) + Number(row.n));
+                continue;
+              }
               const f = fields[Number(String(row.k).slice(1))]!;
               let m = counts.get(f);
               if (!m) counts.set(f, (m = new Map()));
@@ -594,10 +619,13 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
       counts.delete(f); // each field's map is garbage once serialized
     }
     insert();
-    writes.push({
-      sql: `INSERT OR REPLACE INTO ${l.meta} (key, value) VALUES ('facets_at', ?)`,
-      params: [new Date().toISOString()],
-    });
+    const at = new Date().toISOString();
+    const b = [...buckets].sort((x, y) => x[0] - y[0]);
+    const density: DensityJson = { at, lo, hi, step, docs: b.reduce((n, x) => n + x[1], 0), b };
+    writes.push(
+      { sql: `INSERT OR REPLACE INTO ${l.meta} (key, value) VALUES ('density', ?)`, params: [JSON.stringify(density)] },
+      { sql: `INSERT OR REPLACE INTO ${l.meta} (key, value) VALUES ('facets_at', ?)`, params: [at] },
+    );
     const w = sumRows(await this.driver.batch(writes));
     // The rank window boundary drifts with inserts and deletes like the counts do: refresh it on the same schedule.
     const rf = await this.refreshRankWindow();
@@ -737,21 +765,103 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
     };
   }
 
-  /** Streams every stored document in insertion order (backups / exports), `pageSize` rows per round trip. */
-  async *export(pageSize = 1000): AsyncGenerator<D[]> {
-    await this.ready();
-    let after = 0;
+  /**
+   * Streams every stored document in insertion (rowid) order, `pageSize` rows per round trip (backups / exports).
+   * `after` resumes behind a rowid (see `exportPages()` for the position of each page).
+   */
+  async *export(o: number | ExportOptions = {}): AsyncGenerator<D[]> {
+    for await (const page of this.exportPages(typeof o === 'number' ? { pageSize: o } : o))
+      yield page.rows.map((x) => JSON.parse(x.body) as D);
+  }
+
+  /**
+   * Streams the stored rows in rowid (insertion) order, one page per round trip: `{ rows, after }`, where `after` is
+   * the position to resume from (pass it as `after` to continue behind this page). Bodies are the stored JSON text,
+   * unparsed. Memory: one page.
+   */
+  async *exportPages(o: ExportOptions = {}): AsyncGenerator<{ rows: StoredRow[]; after: number }> {
+    let after = Math.max(0, Math.floor(o.after ?? 0));
     for (;;) {
-      const [r] = await this.driver.batch([
-        {
-          sql: `SELECT rid, body FROM ${this.layout.docs} WHERE rid > ? ORDER BY rid LIMIT ?`,
-          params: [after, pageSize],
-        },
-      ]);
-      if (!r!.rows.length) return;
-      yield r!.rows.map((x) => JSON.parse(String(x.body)) as D);
-      after = Number(r!.rows.at(-1)!.rid);
+      const page = await this.exportRows(after, o.pageSize);
+      if (!page.rows.length) return;
+      after = page.rows.at(-1)!.rid;
+      yield { rows: page.rows, after };
+      if (page.next === null) return;
     }
+  }
+
+  /**
+   * One page of stored rows with rowid > `after`, in rowid order (`limit` rows, default 1,000). `next` is the position
+   * to continue from, or null when this page reached the end. Resumable: a rowid position stays valid while documents
+   * are written (new documents get higher rowids; updates keep theirs).
+   */
+  async exportRows(after = 0, limit = 1000): Promise<{ rows: StoredRow[]; next: number | null; rowsRead: number }> {
+    await this.ready();
+    const n = Math.max(1, Math.floor(limit));
+    const [r] = await this.driver.batch([
+      {
+        sql: `SELECT rid, id, body FROM ${this.layout.docs} WHERE rid > ? ORDER BY rid LIMIT ?`,
+        params: [Math.max(0, Math.floor(after)), n],
+      },
+    ]);
+    const rows = r!.rows.map((x) => ({ rid: Number(x.rid), id: String(x.id), body: String(x.body) }));
+    return { rows, next: rows.length === n ? rows.at(-1)!.rid : null, rowsRead: r!.rowsRead };
+  }
+
+  /** Stored rows by id (rowid, id, stored JSON text), in the order of `ids`; missing ids are skipped. */
+  async getRows(ids: readonly string[]): Promise<{ rows: StoredRow[]; rowsRead: number }> {
+    await this.ready();
+    if (!ids.length) return { rows: [], rowsRead: 0 };
+    const [r] = await this.driver.batch([
+      {
+        sql: `SELECT d.rid, d.id, d.body FROM json_each(?) j JOIN ${this.layout.docs} d ON d.id = j.value ORDER BY j.key`,
+        params: [JSON.stringify(ids.map(String))],
+      },
+    ]);
+    return {
+      rows: r!.rows.map((x) => ({ rid: Number(x.rid), id: String(x.id), body: String(x.body) })),
+      rowsRead: r!.rowsRead,
+    };
+  }
+
+  /**
+   * Up to `n` stored rows at random positions of the rowid range (spot checks while moving a shard). One round trip
+   * of `n` single-row statements; rows read ≈ n. Duplicates are dropped, so fewer may come back on small indexes.
+   */
+  async sampleRows(n: number, random: () => number = Math.random): Promise<{ rows: StoredRow[]; rowsRead: number }> {
+    await this.ready();
+    const l = this.layout;
+    const [range] = await this.driver.batch([
+      { sql: `SELECT (SELECT min(rid) FROM ${l.docs}) AS lo, (SELECT max(rid) FROM ${l.docs}) AS hi` },
+    ]);
+    const lo = Number(range!.rows[0]?.lo ?? 0);
+    const hi = Number(range!.rows[0]?.hi ?? 0);
+    let rowsRead = range!.rowsRead;
+    const k = Math.max(0, Math.floor(n));
+    if (!hi || !k) return { rows: [], rowsRead };
+    const at = Array.from({ length: k }, () => lo + Math.floor(random() * (hi - lo + 1)));
+    const res = await this.driver.batch(
+      at.map((r) => ({ sql: `SELECT rid, id, body FROM ${l.docs} WHERE rid >= ? ORDER BY rid LIMIT 1`, params: [r] })),
+    );
+    const seen = new Map<number, StoredRow>();
+    for (const x of res) {
+      rowsRead += x.rowsRead;
+      const row = x.rows[0];
+      if (row) seen.set(Number(row.rid), { rid: Number(row.rid), id: String(row.id), body: String(row.body) });
+    }
+    return { rows: [...seen.values()], rowsRead };
+  }
+
+  /**
+   * Whether documents can be rebuilt from their stored bodies (copying a shard, `reindex()`): true unless
+   * `schema.stored` leaves out a field the index needs (text, filterable, facet, sortable or geo fields).
+   */
+  copyable(): boolean {
+    const s = this.resolved;
+    if (!s.stored) return true;
+    const geo = s.source.geo;
+    const need = [...s.textFields, ...s.filterable, ...s.facets, ...s.sortable, ...(geo ? [geo.lat, geo.lng] : [])];
+    return need.every((f) => s.stored!.includes(f) || s.facets.has(f));
   }
 
   // ---------------------------------------------------------------------------------------------------- search ----
@@ -1157,6 +1267,19 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
   }
 
   /**
+   * Documents with rowids in [r, mx] now: from the histogram of the last `refreshStats()` (rowids at or below its
+   * highest) plus the documents inserted since (above it); until the first refresh, the rowid density over [mn, mx].
+   */
+  private docsSpanned(r: number, mx: number, mn: number, docs: number): number {
+    const d = this.density?.value;
+    if (!d) return ((mx - r + 1) * docs) / Math.max(1, mx - mn + 1);
+    const fresh = Math.max(0, mx - d.hi); // rowids assigned since the refresh
+    const added = Math.min(fresh, Math.max(0, docs - d.docs));
+    if (r > d.hi) return fresh ? ((mx - r + 1) * added) / fresh : 0;
+    return d.above(r) + added;
+  }
+
+  /**
    * The rowid below which broad queries aren't ranked: stored by `refreshRankWindow()`, else estimated from the rowid
    * density (`max − N × span / docs`; ≤ the smallest rowid when the index holds at most N documents).
    */
@@ -1218,7 +1341,18 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
     let atWindow = -1;
     let atStats = -1;
     const metaCol = (k: string) => `(SELECT value FROM ${l.meta} WHERE key = '${k}') AS m_${k}`;
-    const extra = [...(withMeta ? META_KEYS.map(metaCol) : []), ...(rankFloor ? [`${this.rankFloorSql()} AS rf`] : [])];
+    // The density histogram is read only when this isolate's copy may be stale, and then only by a broad query (a CASE
+    // branch not taken reads nothing): searches read no extra rows once it is cached.
+    const densityStale = withMeta && (!this.density || this.density.at !== this.lastStatsAt);
+    const extra = [
+      ...(withMeta ? META_KEYS.map(metaCol) : []),
+      ...(rankFloor ? [`${this.rankFloorSql()} AS rf`] : []),
+      ...(densityStale
+        ? [
+            `CASE WHEN count(*) > ${W} THEN coalesce((SELECT value FROM ${l.meta} WHERE key = 'density'), '') END AS m_density`,
+          ]
+        : []),
+    ];
     const head = [`(SELECT max(rid) FROM ${l.docs}) AS mx, (SELECT min(rid) FROM ${l.docs}) AS mn`, ...extra].join(
       ', ',
     );
@@ -1254,11 +1388,9 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
       if (unfiltered) total = docs;
       else if (complete) total = n;
       else {
-        // Extrapolate from the window: W matches found in rids [r, mx] → density × whole rid range.
-        const r = Number(head.r);
-        const mx = Number(head.mx);
-        const mn = Number(head.mn);
-        total = Math.round(W * ((mx - mn + 1) / Math.max(1, mx - r + 1)));
+        // Extrapolate from the window: W matches among the documents with rids in [r, mx] → the same share of all docs.
+        const spanned = this.docsSpanned(Number(head.r), Number(head.mx), Number(head.mn), docs);
+        total = Math.round((W * docs) / Math.max(W, spanned));
         total = Math.max(W + 1, Math.min(total, docs));
         totalExact = false;
       }
@@ -1286,7 +1418,10 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
     };
     const meta = (res: SqlResult[]): Map<string, unknown> | null => {
       const h = withMeta && atWindow >= 0 ? res[atWindow]!.rows.find((x) => x.k === 'n') : undefined;
-      return h ? new Map(META_KEYS.map((k) => [k, h[`m_${k}`]])) : null;
+      if (!h) return null;
+      const m = new Map<string, unknown>(META_KEYS.map((k) => [k, h[`m_${k}`]]));
+      if (h.m_density != null) m.set('density', h.m_density); // '' = read, none stored
+      return m;
     };
     return { m, hasRange, windowSql, wp, statements, read, meta, hasHeader: withMeta && atWindow >= 0 };
   }
@@ -1401,6 +1536,8 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
           : main.meta(res.slice(parts[0]!.at, parts[0]!.at + main.statements.length))!;
       if (meta.get('facets_at') != null) this.statsKnown = true;
       this.lastDocs = Number(meta.get('docs') ?? 0);
+      this.lastStatsAt = meta.get('facets_at') == null ? null : String(meta.get('facets_at'));
+      if (meta.has('density')) this.density = { at: this.lastStatsAt, value: parseDensity(meta.get('density')) };
       const windows = parts.map(({ part, at: i }) => part.read(res.slice(i, i + part.statements.length), meta));
       const { total, totalExact, complete, belowFloor } = windows[0]!;
       const facets: Record<string, Record<string, number>> = {};
@@ -1773,6 +1910,60 @@ const COMPOUND_MAX = 4;
 
 /** `_meta` key of the stored rank-window boundary for a window of `n` documents. */
 const rankFloorKey = (n: number) => `rank_floor:${n}`;
+
+/** Rowid buckets of the density histogram (`_meta` key `density`, ≈ 3 KB of JSON). */
+const DENSITY_BUCKETS = 256;
+
+/** The stored density histogram: documents per rowid bucket `[k × step, (k + 1) × step)` as of `at`. */
+interface DensityJson {
+  at: string;
+  lo: number;
+  hi: number;
+  step: number;
+  docs: number;
+  b: Array<[number, number]>;
+}
+
+interface Density {
+  hi: number;
+  docs: number;
+  /** Documents with rowid ≥ r (r ≤ hi), interpolated within a bucket. */
+  above(r: number): number;
+}
+
+function parseDensity(raw: unknown): Density | null {
+  if (typeof raw !== 'string' || !raw) return null;
+  let j: DensityJson;
+  try {
+    j = JSON.parse(raw) as DensityJson;
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(j.b) || !(j.step > 0)) return null;
+  const keys = j.b.map((x) => x[0]);
+  const suffix = new Array<number>(j.b.length + 1).fill(0); // documents in buckets i..end
+  for (let i = j.b.length - 1; i >= 0; i--) suffix[i] = suffix[i + 1]! + j.b[i]![1];
+  return {
+    hi: j.hi,
+    docs: j.docs,
+    above(r) {
+      const k = Math.floor(r / j.step);
+      // first bucket with key ≥ k
+      let a = 0;
+      let z = keys.length;
+      while (a < z) {
+        const mid = (a + z) >> 1;
+        if (keys[mid]! < k) a = mid + 1;
+        else z = mid;
+      }
+      if (keys[a] !== k) return suffix[a]!;
+      const start = Math.max(k * j.step, j.lo);
+      const end = Math.min((k + 1) * j.step - 1, j.hi);
+      const share = end > start ? (end - r + 1) / (end - start + 1) : 1;
+      return suffix[a + 1]! + j.b[a]![1] * Math.min(1, Math.max(0, share));
+    },
+  };
+}
 
 /** `_meta` keys every search reads. */
 const META_KEYS = ['version', 'docs', 'facets_at'] as const;
