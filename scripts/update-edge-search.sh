@@ -17,7 +17,7 @@
 # Import specifiers stay `@edge-search/core`, `@edge-search/sqlite`, ...
 set -euo pipefail
 
-src=${1:?usage: update-edge-search.sh <version|dir-with-tarballs> [--add memory,sqlite,sharded] [--no-install]}
+src=${1:?usage: update-edge-search.sh <version|dir-with-tarballs> [--add memory,sqlite,sharded,hybrid] [--no-install]}
 shift
 add=""; install=1
 while [ $# -gt 0 ]; do
