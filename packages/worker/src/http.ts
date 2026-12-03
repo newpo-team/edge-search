@@ -20,6 +20,7 @@
  *   POST /v1/indexes/:name/move/:op  {cursor?, pair?, budgetMs?, pageSize?, queue?}  op = copy | reconcile | verify |
  *        prune: one bounded chunk, returns `cursor` until done                   (admin key, see move.ts)
  *   POST /v1/indexes/:name/move/sample {n?} · /move/compare {requests, topN?}    spot checks (admin key)
+ *   *    /v1/indexes/:name/store/…                          segments: object store for offline builds (admin key)
  *
  * Auth: `Authorization: Bearer <key>`. Keys come from the SEARCH_ADMIN_KEYS / SEARCH_KEYS secrets (comma-separated) and
  * SEARCH_API_KEYS (scoped keys with rate limits, see auth.ts).
@@ -45,6 +46,7 @@ import { backfillChunk, writeVectorStream, type BackfillOptions } from './vector
 import { moveCompare, moveSample, moveStatus, moveStep, type MoveJobOptions } from './move.js';
 import type { MoveOp } from '@edge-search/sqlite';
 import { AuthError, authenticate, authorize, canSee, rateLimit, type Operation, type Principal } from './auth.js';
+import { handleStoreRequest, type R2Multipart } from '@edge-search/segments';
 
 const STATUS: Record<string, number> = {
   invalid_request: 400,
@@ -177,6 +179,17 @@ async function route(
     const { ids } = await body<{ ids: string[] }>(req, maxBody(config));
     if (!Array.isArray(ids)) throw new HttpError(400, 'invalid_request', 'body needs ids: string[]');
     return json(await (await open()).index.remove(ids.map(String)));
+  }
+  if (rest.startsWith('/store/') && ixConfig.backend === 'segments') {
+    const prefix = `${ixConfig.prefix ?? name}/`;
+    const r = await handleStoreRequest(req, rest.slice('/store'.length), env[ixConfig.bucket] as R2Multipart, (k) =>
+      k.startsWith(prefix),
+    );
+    if (r) {
+      forget(name);
+      return r;
+    }
+    throw new HttpError(404, 'not_found', 'no such store route');
   }
   if (rest === '/stats' && req.method === 'GET') return json(await (await open()).stats());
   if (rest === '/maintenance' && req.method === 'POST') {

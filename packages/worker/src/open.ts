@@ -16,7 +16,8 @@ import { HybridIndex, workersAiEmbedder, type AiLike, type VectorStore } from '@
 import { openMemoryIndex } from '@edge-search/memory';
 import { ShardedIndex, type Shard } from '@edge-search/sharded';
 import { d1Driver, SqliteIndex, type D1Like, type MovePair } from '@edge-search/sqlite';
-import type { HybridConfig, IndexConfig, MemoryIndexConfig, SearchWorkerEnv } from './config.js';
+import type { HybridConfig, IndexConfig, MemoryIndexConfig, SearchWorkerEnv, SegmentsIndexConfig } from './config.js';
+import { r2Store, SegmentsIndex, SharedPageCache, type CacheLike, type R2Like } from '@edge-search/segments';
 import type { SearchShard, ShardSpec } from './shard.js';
 
 /** An index plus the admin operations the HTTP API and cron need, whatever the backend. */
@@ -271,7 +272,73 @@ async function buildKeyword(env: SearchWorkerEnv, name: string, config: IndexCon
     };
   }
 
+  if (config.backend === 'segments') return openSegments(env, name, config);
   return openMemory(env, name, config);
+}
+
+const sharedPages = new Map<number, SharedPageCache>();
+
+function openSegments(env: SearchWorkerEnv, name: string, config: SegmentsIndexConfig): OpenedIndex {
+  const o = config.segments ?? {};
+  const shared =
+    o.sharedCache === 0
+      ? undefined
+      : (sharedPages.get(o.sharedCache ?? 16 << 20) ?? new SharedPageCache(o.sharedCache ?? 16 << 20));
+  if (shared) sharedPages.set(shared.maxBytes, shared);
+  const cache =
+    o.cacheApi !== false && typeof caches !== 'undefined'
+      ? (caches as unknown as { default: CacheLike }).default
+      : undefined;
+  const index = new SegmentsIndex<Doc>({
+    store: r2Store(binding<R2Like>(env, config.bucket, 'R2')),
+    name,
+    schema: config.schema,
+    prefix: config.prefix ?? name,
+    pages: {
+      pageSize: o.pageSize,
+      budget: o.budget,
+      shared,
+      cache,
+      namespace: `${config.bucket}/${config.prefix ?? name}`,
+    },
+    window: o.window,
+    countLimit: o.countLimit,
+    sortScanLimit: o.sortScanLimit,
+    rankWindow: o.rankWindow,
+    maxWriteDocs: o.maxWriteDocs,
+  });
+  return {
+    name,
+    config,
+    index,
+    shardCount: 1,
+    async stats() {
+      const m = await index.manifest(true);
+      return {
+        backend: 'segments',
+        version: String(m.generation),
+        docs: m.docs,
+        segments: m.segments.map((x) => ({
+          id: x.id,
+          docs: x.docs,
+          deleted: x.deleted,
+          bytes: Object.values(x.sizes).reduce((a, b) => a + b, 0),
+        })),
+      };
+    },
+    async maintain() {
+      const compacted = await index.compact({ maxDocs: o.maxMergeDocs ?? 200_000 });
+      return { ...compacted, gc: await index.gc() };
+    },
+    async *exportPages() {
+      let cursor: string | undefined;
+      do {
+        const r = await index.search({ limit: 1000, cursor });
+        yield { shard: 0, docs: r.hits.map((h) => h.doc!).filter(Boolean) };
+        cursor = r.cursor ?? undefined;
+      } while (cursor);
+    },
+  };
 }
 
 /** Key of the pointer object naming the current snapshot version of a memory index. */

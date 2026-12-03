@@ -111,7 +111,38 @@ export interface MemoryIndexConfig extends BaseIndexConfig {
   source: string;
 }
 
-export type IndexConfig = D1IndexConfig | DurableObjectIndexConfig | MemoryIndexConfig;
+/**
+ * Immutable segments in R2 (`@edge-search/segments`) for 100M+ documents. Bulk loads are built offline
+ * (`es-segments build --target https://<worker>/v1/indexes/<name>/store`); `POST /documents` adds small segments.
+ */
+export interface SegmentsIndexConfig extends BaseIndexConfig {
+  backend: 'segments';
+  /** R2 binding holding the index. */
+  bucket: string;
+  /** Key prefix of the index in the bucket (default: the index name). */
+  prefix?: string;
+  segments?: {
+    /** Page size of ranged reads (default 64 KiB). */
+    pageSize?: number;
+    /** Bytes of pages one query may hold (default 8 MiB). */
+    budget?: number;
+    /** Isolate-wide page cache in bytes (default 16 MiB; 0 = off). */
+    sharedCache?: number;
+    /** Cache pages in the Workers Cache API (default true). */
+    cacheApi?: boolean;
+    /** Facet window, exact count limit, sorted scan limit, rank window (see SegmentsIndexOptions). */
+    window?: number;
+    countLimit?: number;
+    sortScanLimit?: number;
+    rankWindow?: number;
+    /** Max documents per POST /documents (default 10,000). */
+    maxWriteDocs?: number;
+    /** Merges the cron may run inside the Worker, in live documents (default 200,000; bigger ones: CLI). */
+    maxMergeDocs?: number;
+  };
+}
+
+export type IndexConfig = D1IndexConfig | DurableObjectIndexConfig | MemoryIndexConfig | SegmentsIndexConfig;
 
 export interface SearchWorkerConfig {
   indexes: Record<string, IndexConfig>;
@@ -164,7 +195,9 @@ export function checkConfig(c: SearchWorkerConfig): SearchWorkerConfig {
       throw new Error(`index ${name}: durable-object needs binding and shards ≥ 1`);
     if (ix.backend === 'memory' && (!ix.bucket || typeof ix.source !== 'string'))
       throw new Error(`index ${name}: memory needs bucket and source`);
-    if (!['d1', 'durable-object', 'memory'].includes(ix.backend)) throw new Error(`index ${name}: unknown backend`);
+    if (ix.backend === 'segments' && !ix.bucket) throw new Error(`index ${name}: segments needs bucket`);
+    if (!['d1', 'durable-object', 'memory', 'segments'].includes(ix.backend))
+      throw new Error(`index ${name}: unknown backend`);
     const mv = (ix as { move?: MoveConfig }).move;
     if (mv) {
       if (ix.backend !== 'd1') throw new Error(`index ${name}: move needs the d1 backend`);
