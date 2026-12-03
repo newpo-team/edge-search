@@ -54,6 +54,7 @@ import { byteLength, translateFilters, vectorMetadata, VECTORIZE_LIMITS } from '
 
 const SPACE_NAME = /^[a-z][a-z0-9_]{0,31}$/;
 const DEFAULT_CANDIDATES = 50;
+const DEFAULT_FALLBACK_WEIGHT = 0.25;
 const MAX_KEYWORD_CANDIDATES = 1000;
 
 interface ResolvedSpace<D extends Doc> extends VectorSpace<D> {
@@ -401,7 +402,8 @@ export class HybridIndex<D extends Doc = Doc> implements SearchIndex<D> {
 
     // Cursor = offset into the fused list, bound to the query and the fusion options.
     const key = hash53(
-      queryKey(req) + JSON.stringify([mode, k, weights, h.candidates, h.minScore, Object.keys(h.vectors ?? {})]),
+      queryKey(req) +
+        JSON.stringify([mode, k, weights, h.fallbackWeight, h.candidates, h.minScore, Object.keys(h.vectors ?? {})]),
     ).toString(36);
     const start = req.cursor ? Math.max(0, Number(decodeCursor<{ o: number }>(key, req.cursor).o) || 0) : offset;
     const need = start + limit;
@@ -425,7 +427,12 @@ export class HybridIndex<D extends Doc = Doc> implements SearchIndex<D> {
     const [kwR, ...vecR] = await Promise.all([kwP, ...vecP]);
     const kw = kwR?.r ?? null;
 
-    // Fuse.
+    // Fuse. Partial-match (OR) keyword results are weak evidence: scale their weight.
+    // (Not when the vector side returned nothing: the keyword matches are then all there is.)
+    const fallback = kw?.meta?.fallback === true && vecR.some((v) => v.matches.length > 0);
+    if (fallback)
+      weights.keyword =
+        weights.keyword! * (h.fallbackWeight ?? this.o.fusion?.fallbackWeight ?? DEFAULT_FALLBACK_WEIGHT);
     const lists: RankedList[] = [];
     if (kw) lists.push({ name: 'keyword', ids: kw.hits.map((x) => x.id), weight: weights.keyword });
     for (const v of vecR) lists.push({ name: v.space, ids: v.matches.map((m) => m.id), weight: weights[v.space] });
@@ -486,6 +493,7 @@ export class HybridIndex<D extends Doc = Doc> implements SearchIndex<D> {
       weights,
       candidates: topK,
       fused: valid.length,
+      ...(fallback ? { keywordFallback: true } : {}),
       ...(kw ? { keyword: { hits: kw.hits.length, total: kw.total, ms: round(kwR!.ms) } } : {}),
       spaces: Object.fromEntries(vecR.map((v) => [v.space, v.meta])),
       approximate: true,

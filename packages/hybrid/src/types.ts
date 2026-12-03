@@ -121,6 +121,11 @@ export interface FusionOptions {
   /** Weight of the keyword list (default 1). Vector spaces carry their own `weight`. */
   keywordWeight?: number;
   /**
+   * Multiplies the keyword weight when no document matched every query word and the keyword index fell back to
+   * partial (OR) matches (`meta.fallback`) — weak lexical evidence, typical of natural-language queries. Default 0.25 (0 = ignore keyword results then; see docs/hybrid.md).
+   */
+  fallbackWeight?: number;
+  /**
    * Candidates fetched from each side (default 50). Hybrid results can be paged up to this depth (at least the
    * requested page end; vector side capped at 100, Vectorize's topK limit).
    */
@@ -157,6 +162,8 @@ export interface HybridRequestOptions {
   weights?: Record<string, number>;
   /** RRF constant (default: the configured one). */
   k?: number;
+  /** Keyword weight multiplier for partial-match fallbacks (default: the configured one). */
+  fallbackWeight?: number;
   /** Candidates per side (default: the configured one). */
   candidates?: number;
   /** Query vectors you computed, by space name (bring your own; required for spaces without an embedder). */
@@ -209,7 +216,10 @@ export interface HybridMeta {
   /** Why the request ran as a keyword search (`sort`, `near`, `empty query`, `no vector space`). */
   reason?: string;
   k: number;
+  /** Weights used (the keyword weight already multiplied by `fallbackWeight` when the keyword side fell back). */
   weights: Record<string, number>;
+  /** The keyword side returned partial (OR) matches. */
+  keywordFallback?: boolean;
   /** Candidates requested per side. */
   candidates: number;
   /** Fused results that can be paged (≤ candidates × lists). */
