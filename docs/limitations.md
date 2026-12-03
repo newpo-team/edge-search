@@ -83,6 +83,30 @@ Known limits and trade-offs, by backend. Most are deliberate — each one keeps 
 - Documents written to the target during the copy (dual writes on first) get rowids before older documents copied
   later; copy first, then dual, keeps the order exact.
 
+## segments
+
+- **Approximate counts and facets beyond the limits**: matches are counted exactly up to `countLimit` (10,000) per
+  segment and facets over the first `window` (1,000) matches, newest first; beyond, both are extrapolated from the
+  counted range (`totalExact` / `facetsExact` false). Accurate when matches spread evenly over insertion order.
+- **Ties and empty queries come back newest first** (the other backends: oldest first). An update moves a document to
+  the newest position.
+- **Sorted queries without a zone-map bound** (string sorts, `_distance`, numeric fields uncorrelated with insertion
+  order on very broad queries) scan at most `sortScanLimit` (20,000) matches per segment, then sort within them
+  (`meta.sortExact: false`). Numeric sorts on fields that follow insertion order (dates) are exact and cheap.
+- **Phrases** are verified against the stored text of an over-fetched candidate list (3× the page + 50): a phrase
+  query can miss matches beyond it, and its total is estimated. Exclusion phrases likewise.
+- **Boosts re-score the top `depth` BM25 candidates** (as on sqlite).
+- **Typo candidates** are the 2,048 most frequent terms per (first letter, length) per segment (terms seen once are
+  not candidates in segments of ≥ 1,000 documents).
+- **No head-field bonus**; BM25 uses one idf per term across fields (like FTS5) and per-segment average field lengths,
+  with tf weights quantized to 8 bits.
+- **Writes are batched**: each `upsert` call adds a segment (max `maxWriteDocs`, 10,000) and costs a few R2 PUTs;
+  bulk loads go through the offline builder. Writers serialize on the manifest pointer (conditional put + retry).
+- **Merges re-analyze stored documents**: `stored` must include every indexed field for `compact()` / `merge` to run.
+  In-Worker compaction only runs merges up to `maxMergeDocs` live documents; larger ones need the CLI.
+- **Keyword values and ids** are matched by value (filters) and by two 53-bit hashes (ids) — collisions are negligible.
+- **Max 2^31 documents per segment**; page × limit ≤ 10,000 (use cursors beyond).
+
 ## worker
 
 - Memory indexes are read-only through the API (rebuilt from their R2 source).
