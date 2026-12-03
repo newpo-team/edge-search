@@ -105,9 +105,13 @@ export interface SqliteIndexOptions<D extends Doc = Doc> {
   /** Matches examined for counts / facets / sorted narrow queries (default 1,000). Rows read scale with it. */
   window?: number;
   /**
-   * Relevance-rank only matches among the most recent `rankWindow` documents (by insertion order). FTS5 scores every
-   * match of a query, so latency grows with the match count (≈ 2–2.5 µs per match); a window bounds it for very large
-   * shards at the cost of never ranking older documents for that query. Default: no window (exhaustive).
+   * Broad queries (more matches than `window`) are relevance-ranked only among the `rankWindow` most recently inserted
+   * documents. FTS5 scores every match of a query, so latency grows with the match count (≈ 2–2.5 µs per match); a
+   * window bounds it for very large shards at the cost of not ranking older documents for those queries. Narrow
+   * queries (at most `window` matches) are always ranked in full, and a broad query whose window can't fill the
+   * requested page is re-ranked without it. The window boundary is a rowid stored by `refreshRankWindow()` (also run by
+   * `refreshStats()`), so it counts documents even when deletes left gaps in the rowids; until the first refresh it is
+   * estimated from the rowid density. Default: no window (exhaustive).
    */
   rankWindow?: number;
   /**
@@ -496,8 +500,9 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
 
   /**
    * Recomputes whole-index facet counts (used for facets of an empty, unfiltered query on indexes larger than the
-   * window). Reads every document once (all facet fields in one pass), in rowid ranges of `chunk` rows per statement
-   * (each statement stays well under D1's 30 s limit) — run it from a cron, not per request.
+   * window) and the `rankWindow` boundary (`refreshRankWindow()`). Reads every document once (all facet fields in one
+   * pass), in rowid ranges of `chunk` rows per statement (each statement stays well under D1's 30 s limit) — run it
+   * from a cron, not per request.
    */
   async refreshStats(chunk = 200_000): Promise<{ rowsRead: number; rowsWritten: number }> {
     await this.ready();
@@ -562,7 +567,32 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
       params: [new Date().toISOString()],
     });
     const w = sumRows(await this.driver.batch(writes));
-    return { rowsRead: total.rowsRead + w.rowsRead, rowsWritten: w.rowsWritten };
+    // The rank window boundary drifts with inserts and deletes like the counts do: refresh it on the same schedule.
+    const rf = await this.refreshRankWindow();
+    return { rowsRead: total.rowsRead + w.rowsRead + rf.rowsRead, rowsWritten: w.rowsWritten + rf.rowsWritten };
+  }
+
+  /**
+   * Stores the `rankWindow` boundary: the rowid of the `rankWindow`-th most recent document (reads ≈ `rankWindow` rows
+   * of the FTS index's doclist for one always-present token — run it from a cron, not per request). Documents inserted
+   * later are always inside the window; until the next refresh, deletes among the newest documents shrink it.
+   * `refreshStats()` calls it too. No-op without `rankWindow`.
+   */
+  async refreshRankWindow(): Promise<{ floor: number; rowsRead: number; rowsWritten: number }> {
+    await this.ready();
+    const n = this.opts.rankWindow;
+    if (!(n > 0)) return { floor: 0, rowsRead: 0, rowsWritten: 0 };
+    const l = this.layout;
+    const res = await this.driver.batch([
+      {
+        sql:
+          `INSERT OR REPLACE INTO ${l.meta} (key, value) SELECT ?, coalesce((SELECT rowid - 1 FROM ${l.fts} ` +
+          `WHERE ${l.fts} MATCH ? ORDER BY rowid DESC LIMIT 1 OFFSET ?), 0)`,
+        params: [rankFloorKey(n), `kw : ${ALL_TOKEN}`, n - 1],
+      },
+      { sql: `SELECT value FROM ${l.meta} WHERE key = ?`, params: [rankFloorKey(n)] },
+    ]);
+    return { floor: Number(res[1]!.rows[0]?.value ?? 0), ...sumRows(res) };
   }
 
   /**
@@ -701,6 +731,17 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
       plan = this.plan(ctx, exp);
       out = plan.read(await run(plan.statements));
     }
+    // rankWindow: a narrow query (≤ window matches) with matches below the floor, or a broad query whose window couldn't
+    // fill the page (its matches are mostly older): rank every match instead of returning a short page while `total`
+    // counts more.
+    if (
+      out.fullRankNeeded ||
+      (out.rankWindowed && !ctx.after && out.rows.length < ctx.limit && ctx.offset + out.rows.length < out.total)
+    ) {
+      ctx.fullRank = true;
+      plan = this.plan(ctx, exp);
+      out = plan.read(await run(plan.statements));
+    }
     // A broad sorted query: the window held only part of the matches. Sort all of them when affordable;
     // otherwise keep the window's order (approximate: the most recent matches, sorted).
     let sortExact = true;
@@ -791,6 +832,7 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
         ...(ctx.mode === 'or' ? { fallback: true } : {}),
         ...(sortExact ? {} : { sortExact: false }),
         ...(grouped ? { matches: out.total } : {}),
+        ...(out.rankWindowed ? { rankWindowed: true } : {}),
       },
     };
     if (exp.corrections.size) response.suggestion = this.suggestion(parsed, exp.corrections);
@@ -1018,6 +1060,20 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
     return parts.join(' AND ');
   }
 
+  /**
+   * The rowid below which broad queries aren't ranked: stored by `refreshRankWindow()`, else estimated from the rowid
+   * density (`max − N × span / docs`; ≤ the smallest rowid when the index holds at most N documents).
+   */
+  private rankFloorSql(): string {
+    const l = this.layout;
+    const n = this.opts.rankWindow; // an integer: inlined, so the expression can sit anywhere in a statement
+    const mx = `(SELECT max(rid) FROM ${l.docs})`;
+    return (
+      `CAST(coalesce((SELECT value FROM ${l.meta} WHERE key = '${rankFloorKey(n)}'), ` +
+      `${mx} - ${n} * (${mx} - (SELECT min(rid) FROM ${l.docs}) + 1) / max(1, (SELECT value FROM ${l.meta} WHERE key = 'docs'))) AS INTEGER)`
+    );
+  }
+
   private weights(): string {
     return `bm25(${[...this.resolved.weights.map((w) => w.toFixed(4)), '0'].join(', ')})`;
   }
@@ -1027,7 +1083,13 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
    * range) and facet counts (exact, scaled, or the precomputed whole-index counts for unfiltered queries). `ctx` may
    * carry relaxed filters (a disjunctive facet is counted under every filter except its own).
    */
-  private windowPart(ctx: QueryCtx, exp: Expansion, facetFields: readonly string[]): WindowPart {
+  private windowPart(
+    ctx: QueryCtx,
+    exp: Expansion,
+    facetFields: readonly string[],
+    /** Also read the rankWindow floor (rf), to tell whether a narrow query has matches below it. */
+    rankFloor = false,
+  ): WindowPart {
     const l = this.layout;
     const W = this.opts.window;
     const m = this.matchExpr(ctx, exp);
@@ -1057,7 +1119,8 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
     const statements: SqlStatement[] = [];
     let atWindow = -1;
     let atStats = -1;
-    const head = `(SELECT max(rid) FROM ${l.docs}) AS mx, (SELECT min(rid) FROM ${l.docs}) AS mn`;
+    const head = `(SELECT max(rid) FROM ${l.docs}) AS mx, (SELECT min(rid) FROM ${l.docs}) AS mn${rankFloor ? `, ${this.rankFloorSql()} AS rf` : ''}`;
+    const headNulls = rankFloor ? 'NULL, NULL, NULL, NULL' : 'NULL, NULL, NULL';
     if (needWindow) {
       let wsql: string;
       if (windowFacets) {
@@ -1065,7 +1128,7 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
         const fs = facetSql(facetFields, `(${windowSql}) m JOIN ${l.docs} d ON d.rid = m.rid`);
         wsql = `WITH ${fs.cte} SELECT 'n' AS k, NULL AS v, count(*) AS n, min(rid) AS r, ${head} FROM fv`;
         facetFields.forEach((_, i) => {
-          wsql += ` UNION ALL SELECT k, v, n, NULL, NULL, NULL FROM (${fs.group(i)} ORDER BY 3 DESC, 2 LIMIT ?)`;
+          wsql += ` UNION ALL SELECT k, v, n, ${headNulls} FROM (${fs.group(i)} ORDER BY 3 DESC, 2 LIMIT ?)`;
         });
       } else wsql = `SELECT 'n' AS k, NULL AS v, count(*) AS n, min(rid) AS r, ${head} FROM (${windowSql})`;
       atWindow = statements.length;
@@ -1081,7 +1144,7 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
     const read = (res: SqlResult[], meta: Map<string, unknown>): WindowResult => {
       const docs = Number(meta.get('docs') ?? 0);
       const win = atWindow >= 0 ? res[atWindow]!.rows : [];
-      const head = win.find((x) => x.k === 'n') ?? { n: docs, r: 0, mx: 0, mn: 0 };
+      const head = win.find((x) => x.k === 'n') ?? { n: docs, r: 0, mx: 0, mn: 0, rf: null };
       const n = Number(head.n);
       const complete = atWindow >= 0 ? n <= W : docs <= W;
       let total: number;
@@ -1116,7 +1179,8 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
         facetsExact = false;
       }
       if (hasStats && (!complete || atWindow < 0)) facetsExact = false; // as of the last refreshStats()
-      return { total, totalExact, facets, facetsExact, complete };
+      const belowFloor = rankFloor && complete && n > 0 && Number(head.r) <= Number(head.rf ?? 0);
+      return { total, totalExact, facets, facetsExact, complete, belowFloor };
     };
     return { m, hasRange, windowSql, wp, statements, read };
   }
@@ -1132,10 +1196,13 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
 
     // 2. window: count, id range, facets. Disjunctive facets get their own window under relaxed filters (same trip).
     const disjunctive = ctx.disjunctive;
+    // Text queries under rankWindow also read the window floor, to tell whether a narrow query has older matches.
+    const rankWindowed = hasText && !ctx.sort.length && this.opts.rankWindow > 0 && !ctx.fullRank;
     const main = this.windowPart(
       ctx,
       exp,
       ctx.facetFields.filter((f) => !disjunctive.includes(f)),
+      rankWindowed,
     );
     const { m, hasRange, windowSql, wp } = main;
     const parts: Array<{ part: WindowPart; at: number }> = [{ part: main, at: stmts.length }];
@@ -1185,13 +1252,14 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
       const boostCols = boosted ? boosted.fields.map((f, i) => `, d.${l.sortCols.get(f)!} AS b${i}`).join('') : '';
       const from = hasRange ? `${l.fts} f CROSS JOIN ${l.docs} d2 ON d2.rid = f.rowid` : `${l.fts} f`;
       // FTS5 only uses INTEGER rowid constraints (JS numbers bind as REAL): cast, or the window isn't pushed down.
-      const rw = this.opts.rankWindow > 0 ? `AND f.rowid > CAST((SELECT max(rid) FROM ${l.docs}) - ? AS INTEGER)` : '';
+      // A narrow query (≤ W matches) with matches below the floor is re-ranked in full (see `read`).
+      const rw = rankWindowed ? `AND f.rowid > ${this.rankFloorSql()}` : '';
       hitsSql =
         `SELECT h.rid AS rid, h.rank AS rank, ${bodyCols}${boostCols} FROM (SELECT f.rowid AS rid, f.rank AS rank FROM ${from} ` +
         `WHERE ${l.fts} MATCH ? AND f.rank MATCH ? ${rw} ${rs ? `AND ${rs}` : ''} ${cur} ORDER BY f.rank LIMIT ? OFFSET ?) h ` +
         `JOIN ${l.docs} d ON d.rid = h.rid ORDER BY h.rank, h.rid`;
       const lim = boosted ? [this.boostWindow(ctx, boosted), 0] : [take, skip];
-      hp.push(m, this.weights(), ...(rw ? [this.opts.rankWindow] : []), ...rp, ...curP, ...lim);
+      hp.push(m, this.weights(), ...rp, ...curP, ...lim);
     } else {
       kind = 'rid';
       const cur = ctx.after ? ctx.after.r : 0;
@@ -1218,7 +1286,7 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
       if (meta.get('facets_at') != null) this.statsKnown = true;
       this.lastDocs = Number(meta.get('docs') ?? 0);
       const windows = parts.map(({ part, at: i }) => part.read(res.slice(i, i + part.statements.length), meta));
-      const { total, totalExact, complete } = windows[0]!;
+      const { total, totalExact, complete, belowFloor } = windows[0]!;
       const facets: Record<string, Record<string, number>> = {};
       let facetsExact = true;
       for (const w of windows) {
@@ -1267,6 +1335,9 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
         facetsExact,
         version: String(meta.get('version') ?? '0'),
         needsBroadSort: kind === 'sort' && !!m && !complete,
+        rankWindowed: rankWindowed && !complete,
+        // narrow, but some matches lie below the floor: rank all of them (≤ W, cheap) instead
+        fullRankNeeded: belowFloor,
       };
     };
     return { statements: stmts, read };
@@ -1455,6 +1526,9 @@ const CROSS_CAP = 20_000;
 /** Most SELECTs one compound statement may hold on D1 (its SQLITE_MAX_COMPOUND_SELECT is 5). */
 const COMPOUND_MAX = 4;
 
+/** `_meta` key of the stored rank-window boundary for a window of `n` documents. */
+const rankFloorKey = (n: number) => `rank_floor:${n}`;
+
 /** Pseudo field name for geohash cell tokens. */
 const GEO_FIELD = '_geo';
 
@@ -1477,6 +1551,8 @@ interface QueryCtx {
   disjunctive: string[];
   /** Collapse: the hits statement fetches the first `limit` + 1 candidates (no cursor / offset; grouped in JS). */
   collapse: { field: string } | null;
+  /** Rank every match, ignoring `rankWindow` (set when the window could not fill the page). */
+  fullRank?: boolean;
 }
 
 interface PlanRow {
@@ -1496,6 +1572,8 @@ interface WindowResult {
   facetsExact: boolean;
   /** The window held every match. */
   complete: boolean;
+  /** Read with `rankFloor`: the window held every match and some lie below the rankWindow floor. */
+  belowFloor: boolean;
 }
 
 interface WindowPart {
@@ -1518,6 +1596,10 @@ interface PlanResult {
   facetsExact: boolean;
   version: string;
   needsBroadSort: boolean;
+  /** A broad relevance query ranked within `rankWindow` only. */
+  rankWindowed?: boolean;
+  /** A narrow relevance query with matches below the rank window: re-run ranking every match. */
+  fullRankNeeded?: boolean;
 }
 
 interface Plan {

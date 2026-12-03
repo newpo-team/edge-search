@@ -33,7 +33,8 @@ Known limits and trade-offs, by backend. Most are deliberate — each one keeps 
   prefix index — ≈ 5.5M documents at the limit. Use `stored` to keep long fields out of the body when you don't need
   them returned or highlighted, `prefixIndex: false` to save ≈ 18%, or shard.
 - **Relevance latency grows with the match count**: FTS5 scores every match (≈ 2 µs each). Broad queries on a
-  multi-million-document shard take hundreds of milliseconds; shard, or set `rankWindow`.
+  multi-million-document shard take hundreds of milliseconds; shard, or set `rankWindow` (broad queries then rank only
+  the most recent N documents; refresh its boundary with `refreshStats()` / `refreshRankWindow()`).
 - **Approximate counts beyond the window**: `total` is extrapolated and facet counts are scaled when a query matches
   more than `window` documents (flags `totalExact` / `facetsExact`). Raise `window` for exactness at a cost in rows
   read.

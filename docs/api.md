@@ -245,10 +245,17 @@ for await (const page of ix.export()) …  // all stored documents
 | `minPrefixLength`                            | 3                 | Shortest last word that is prefix-completed.                                                                |
 | `indexSortable`                              | true              | B-tree index per sortable field (+1 row written per document each).                                         |
 | `sortScanLimit`                              | 20000             | Broad sorted queries are exact up to this many (estimated) matches; above, sorted within the window.        |
-| `rankWindow`                                 | 0 (off)           | Rank only matches among the most recent N documents (bounds latency on very large shards).                  |
+| `rankWindow`                                 | 0 (off)           | Rank broad queries only among the most recent N documents (bounds latency on very large shards; see below). |
 | `batchBytes` / `batchDocs` / `chunksPerTrip` | 256 KiB / 500 / 4 | Write batching (one JSON parameter per statement; D1 allows 2 MB per value).                                |
 | `firstLetterTypos`                           | true              | Correct a typo in the first letter when nothing with the right first letter fits (+1 round trip for those). |
 | `onSchemaChange`                             | `'throw'`         | `'reindex'` re-tokenizes every document when text / filterable fields change.                               |
+
+**`rankWindow`** counts documents: its boundary is the rowid of the N-th most recent document, stored by
+`refreshRankWindow()` (which `refreshStats()` also runs; it reads ≈ N rows of one FTS doclist) and estimated from the
+rowid density until the first refresh. Gaps left by deletes don't shrink it. It only applies to broad queries (more
+matches than `window`): a narrow query is ranked in full, and a broad query whose window can't fill the requested page
+is re-ranked without it. `meta.rankWindowed: true` marks responses ranked within the window. Documents inserted
+after a refresh are always inside it; deletes among the newest N shrink it until the next refresh.
 
 ### `@edge-search/sharded`
 

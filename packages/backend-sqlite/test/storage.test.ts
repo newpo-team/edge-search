@@ -64,11 +64,17 @@ describe('sqlite storage', () => {
     expect(maxTripBytes).toBeLessThan(2 * 2 * 4000 + 2000);
   });
 
-  it('rankWindow ranks only the most recent documents; sortScanLimit falls back to a window sort', async () => {
-    const ix = make(new DatabaseSync(':memory:'), { rankWindow: 2 });
+  it('rankWindow ranks broad queries among the most recent documents; sortScanLimit falls back to a window sort', async () => {
+    // window 1: 'video' is a broad query (more matches than the window), so rankWindow applies
+    const ix = make(new DatabaseSync(':memory:'), { rankWindow: 2, window: 1 });
     await ix.upsert(products);
-    const r = await ix.search({ q: 'video' });
-    expect(r.hits.map((h) => h.id).sort()).toEqual(['kling']);
+    const r = await ix.search({ q: 'video', limit: 1 });
+    expect(r.hits.map((h) => h.id)).toEqual(['kling']);
+    expect(r.meta?.rankWindowed).toBe(true);
+    // a narrow query (≤ window matches) is ranked in full
+    const narrow = make(new DatabaseSync(':memory:'), { rankWindow: 2 });
+    await narrow.upsert(products);
+    expect((await narrow.search({ q: 'video' })).hits.length).toBe((await narrow.search({ q: 'video' })).total);
     const small = make(new DatabaseSync(':memory:'), { window: 2, sortScanLimit: 2 });
     await small.upsert(products);
     const s = await small.search({ q: 'video', sort: [{ field: 'rank' }] });
@@ -143,6 +149,48 @@ describe('sqlite storage', () => {
   });
 });
 
+describe('sqlite rankWindow over sparse rowids', () => {
+  type Note = { id: string; text: string };
+  const notes = (n: number) =>
+    Array.from({ length: n }, (_, i) => ({ id: `n${i + 1}`, text: `alpha note ${i + 1}${i < 2 ? ' omega' : ''}` }));
+  const open = (db: DatabaseSync, o: Partial<SqliteIndexOptions<Note>> = {}) =>
+    new SqliteIndex<Note>({ driver: nodeDriver(db), name: 'n', schema: { id: 'id', fields: { text: {} } }, ...o });
+
+  it('counts the window in documents, not rowids, after deletes left gaps', async () => {
+    const ix = open(new DatabaseSync(':memory:'), { rankWindow: 10, window: 2 });
+    await ix.upsert(notes(40)); // rids 1..40
+    await ix.remove(Array.from({ length: 10 }, (_, i) => `n${21 + 2 * i}`)); // rids 21, 23, …, 39: 30 docs left
+    const newest = ['n22', 'n24', 'n26', 'n28', 'n30', 'n32', 'n34', 'n36', 'n38', 'n40'];
+    // Before any refresh the boundary is estimated from the rowid density; a short page is re-ranked in full.
+    const est = await ix.search({ q: 'alpha', limit: 10 });
+    expect(est.totalExact).toBe(false); // window 2: total is estimated
+    expect(est.hits.length).toBe(10);
+    // After refreshRankWindow() the window holds exactly the 10 newest documents (max(rid) − 10 held only 5).
+    expect((await ix.refreshRankWindow()).floor).toBe(21);
+    const r = await ix.search({ q: 'alpha', limit: 10 });
+    expect(r.meta?.rankWindowed).toBe(true);
+    expect(r.hits.map((h) => h.id).sort()).toEqual([...newest].sort());
+    // refreshStats() refreshes the boundary too
+    await ix.upsert([{ id: 'n41', text: 'alpha note 41' }]);
+    await ix.refreshStats();
+    const after = await ix.search({ q: 'alpha', limit: 10 });
+    expect(after.hits.map((h) => h.id)).toContain('n41');
+    expect(after.hits.map((h) => h.id)).not.toContain('n22');
+  });
+
+  it('ranks narrow queries in full: old documents stay reachable', async () => {
+    const ix = open(new DatabaseSync(':memory:'), { rankWindow: 5, window: 10 });
+    await ix.upsert(notes(40));
+    await ix.refreshRankWindow();
+    const r = await ix.search({ q: 'omega' }); // only in n1, n2 — far below the window
+    expect(r.hits.map((h) => h.id).sort()).toEqual(['n1', 'n2']);
+    expect(r.meta?.rankWindowed).toBeUndefined();
+    // a broad query whose window can't fill the page is ranked in full rather than returning a short page
+    const p = await ix.search({ q: 'alpha', limit: 20 });
+    expect(p.hits.length).toBe(20);
+  });
+});
+
 describe('sqlite boosts and geo', () => {
   it('re-scores only the top `depth` BM25 candidates, and combines with rankWindow', async () => {
     const ix = make(new DatabaseSync(':memory:'));
@@ -153,9 +201,10 @@ describe('sqlite boosts and geo', () => {
     const shallow = await ix.search({ q: 'video', boost: { recency, depth: 1 }, limit: 1 });
     const plainTop = (await ix.search({ q: 'video', limit: 1 })).hits[0]?.id;
     expect(shallow.hits[0]?.id).toBe(plainTop); // only the BM25 #1 was a candidate
-    const windowed = make(new DatabaseSync(':memory:'), { rankWindow: 3 });
+    const windowed = make(new DatabaseSync(':memory:'), { rankWindow: 3, window: 1 });
     await windowed.upsert(products);
-    const w = await windowed.search({ q: 'video', boost: { recency } });
+    const w = await windowed.search({ q: 'video', boost: { recency }, limit: 1 });
+    expect(w.meta?.rankWindowed).toBe(true);
     expect(w.hits.every((h) => ['runway', 'descript', 'avatar-studio', 'kling'].includes(h.id))).toBe(true);
   });
 
