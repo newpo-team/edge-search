@@ -28,12 +28,18 @@ All packages share one version.
   (multi-select filter UIs), in the same request and round trip. Memory: one more match pass; sqlite: one more window
   statement per disjunctive facet with an active filter (measured rows read and latency in api.md); sharded: per
   shard, summed. Worker GET: `disjunctiveFacets=1|a,b`. Contract tests on every backend.
-- Typos in the first letter (`xoftware`, `oftware`, `osftware` → software) for words of ≥ 5 letters, when no
-  same-first-letter correction exists. Memory: one more vocabulary scan with a two-letter test; sqlite: a second
-  candidate key on the vocabulary table (`lead2`, indexed `(lead2, len, df)`), read in one extra round trip only for
-  those queries (+350–900 rows on D1 at 50k documents), option `firstLetterTypos` (default true). Relevance: the main
-  judged set is unchanged (NDCG@10 0.918 / 0.931 / 0.933); a new first-letter typo set goes from 0.474 / 0.457 / 0.428
-  to 0.890 / 0.949 / 0.949 (memory / sqlite / sharded), guarded in CI.
+- Typos in the first letter (`xoftware`, `oftware`, `osftware` → software) for words of ≥ 5 letters; a
+  same-first-letter correction wins ties on edits. Option `firstLetterTypos` (sqlite, default true). Relevance: the
+  main judged set is unchanged (NDCG@10 0.918 / 0.931 / 0.933); a new first-letter typo set goes from
+  0.474 / 0.457 / 0.428 to 0.890 / 0.949 / 0.949 (memory / sqlite / sharded), guarded in CI.
+- Analyzer option `stemming: 'porter'`: the Porter stemmer (the `stemmer` package, MIT) instead of plural folding.
+  Opt-in: on the judged sets it loses to plural folding (main set NDCG@10 0.918 / 0.931 / 0.933 → 0.913 / 0.919 /
+  0.921, first-letter typo set 0.890 / 0.949 / 0.949 → 0.689 / 0.710 / 0.722; see docs/relevance.md).
+  `pnpm relevance --stemming=porter` runs the evaluation with it.
+- `@edge-search/core`: `fuzzyTerms(sortedVocabulary, word, maxEdits)` and `deleteKeys(word, maxDeletes)`.
+- `bench/local/typo-vocab.ts` (typo corrections on a 10k–100k-term vocabulary on local D1: refresh cost, rows read,
+  round trips, accuracy), `bench/local/fuzzy-vocab.ts` (memory backend candidate search, before vs after).
+- THIRD_PARTY_NOTICES.md (MiniSearch, SymSpell, cyrb53) and a "Third-party code" section in the README.
 - Result grouping: `collapse: { field, depth? }` returns the best hit per value of a keyword field with
   `hit.group = { value, count }`; `total` and cursors count groups, `meta.matches` counts documents. Exact in memory;
   sqlite groups the first `depth` matches in result order in the same round trip (+360–815 rows read on D1 at 50k
@@ -69,9 +75,23 @@ All packages share one version.
 
 ### Changed
 
-- sqlite storage format 2: the typo vocabulary table gains a `lead2` column and index, added in place when an index is
-  opened (filled by the next `refreshTerms()`, which now writes ≈ 2 rows per kept term). Older releases refuse to
-  open a format-2 index.
+- Typo candidates come from proven algorithms instead of scans:
+  - memory: `fuzzyTerms` walks the sorted vocabulary as an implicit trie (adapted from MiniSearch's `fuzzySearch`,
+    MIT, with adjacent swaps as one edit) instead of computing an edit distance per vocabulary term. Same candidates
+    (checked against the scan), no extra memory; per typo 7.3 → 1.0 ms at 50k terms, 87 → 6.3 ms at 500k
+    (`bench/local/fuzzy-vocab.ts`). A first-letter typo is now any single edit at the first letter (was four
+    two-letter patterns).
+  - sqlite: symmetric-delete keys (SymSpell, MIT): `refreshTerms()` stores each vocabulary term's keys (its first 7
+    letters with up to 2 deleted; up to 1 for words of ≤ 5 letters) in a new `<p>_tkeys` table, and a correction reads
+    the typed word's keys — a few B-tree ranges, a typo anywhere including the first letter. Replaces the
+    (first letter, length) range scan and the second-letter key: every correction is 3 round trips (first-letter typos
+    were 4) and reads far fewer rows on large vocabularies: local D1, 100k-term vocabulary, a typo search 5,068 → 574
+    rows read, p95 280 → 73 ms, 93.0% → 94.5% corrected (`bench/local/typo-vocab.ts`). `refreshTerms()` writes
+    ≈ 25 rows per new term (once; unchanged terms write nothing) and returns `added` / `removed` counts.
+- sqlite storage format 3: the typo key table is added in place when an index is opened, and the vocabulary is emptied
+  so the next `refreshTerms()` rebuilds it with keys (until then corrections scan the live vocabulary, as for an index
+  never refreshed). Indexes at the unreleased format 2 (a `lead2` column) migrate the same way; their `lead2` index is
+  dropped. Older releases refuse to open a format-3 index.
 - Worker: the routes behind the admin keys are now two operations (`write`: documents, delete, ingest, vectors,
   backfill; `admin`: stats, maintenance, export, snapshot, vector status); legacy admin keys hold both, so nothing
   changes for them.
@@ -96,10 +116,11 @@ All packages share one version.
   test added); the shard resumes from its own cursor on the next page.
 - sharded: `meta.shards[i]` also carries the shard's `rowsRead`, `statements`, `roundTrips` and plan flags
   (`sortExact`, `rankWindowed`, `fallback`) next to its time (`took`).
-- sqlite: `refreshTerms()` is incremental: it rewrites only vocabulary rows that appeared, disappeared or whose
-  document count moved by more than 25% (the count only breaks ties between equally close corrections), instead of
-  deleting and re-inserting every term. Local 700k-document shard, unchanged index: 33.6k → 1 row written per
-  refresh (rows read 289k → 560k: the new vocabulary is aggregated for the comparison and for the insert).
+- sqlite: `refreshTerms()` is incremental: it writes only vocabulary rows (and delete keys) of terms that appeared or
+  disappeared, and document counts that moved by more than 25% (the count only breaks ties between equally close
+  corrections), instead of deleting and re-inserting every term. Local 700k-document shard, unchanged index: 33.6k →
+  1 row written per refresh (rows read 289k → 560k: the new vocabulary is aggregated for the comparison and for the
+  insert).
 - **Streaming I/O everywhere in Workers** (128 MB isolates): no path reads or writes a whole object or body into
   memory any more. See the [memory budget](docs/architecture.md#memory-budget).
   - Memory snapshots use **format v3**, gzipped NDJSON streamed both ways (header, one line per document, posting

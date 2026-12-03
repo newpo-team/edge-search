@@ -630,8 +630,9 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
   /**
    * Updates the typo-candidate vocabulary from the index (terms of ≥ 4 letters in ≥ `minDocs` documents, text columns
    * only) and its symmetric-delete keys, incrementally: terms that appeared get their row and keys (≈ 25 rows for a
-   * word of ≥ 7 letters, 5–16 for shorter ones), terms that went away lose them, and changed document counts are
-   * updated in place. Reads the index vocabulary (one row per distinct term and column) a few times per call.
+   * word of ≥ 7 letters, 5–16 for shorter ones), terms that went away lose them, and document counts that moved by
+   * more than 25% are updated in place; unchanged terms write nothing. Resumable: terms already keyed are skipped.
+   * Reads the index vocabulary (one row per distinct term and column) a few times per call.
    */
   async refreshTerms(
     minDocs = 2,

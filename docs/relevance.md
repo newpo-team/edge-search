@@ -55,6 +55,28 @@ The main judged set is unchanged by first-letter corrections (they only run when
 fits). The memory backend's weakest is `osftware engineer`: it expands every vocabulary term within reach and weights
 typo matches down, so short postings mentioning "engineer" compete.
 
+Since 0.3, typo candidates come from a trie walk (memory) and symmetric-delete keys (sqlite) instead of scans (see
+[architecture.md](architecture.md#typo-candidates)); both judged sets score exactly as before (main set 0.918 / 0.931 /
+0.933, first-letter set 0.890 / 0.949 / 0.949). On a larger synthetic vocabulary the right word is found more often
+(sqlite on local D1 at 100k terms, `bench/local/typo-vocab.ts`: 93.0% → 94.5% of 200 random typos corrected to
+the right word, first-letter typos 86.0% → 92.0%).
+
+## Porter stemming
+
+`pnpm relevance --stemming=porter` runs both sets with `stemming: 'porter'` (the `stemmer` package) instead of the
+default plural folding:
+
+| Backend             | Main NDCG@10, plural → Porter | Main MRR, plural → Porter | First-letter set NDCG@10, plural → Porter |
+| ------------------- | ----------------------------- | ------------------------- | ----------------------------------------- |
+| memory              | 0.918 → 0.913                 | 0.895 → 0.864             | 0.890 → 0.689                             |
+| sqlite (FTS5)       | 0.931 → 0.919                 | 0.868 → 0.854             | 0.949 → 0.710                             |
+| sharded, 4 × sqlite | 0.933 → 0.921                 | 0.944 → 0.917             | 0.949 → 0.722                             |
+
+Porter conflates more forms (`engineer` / `engineering` → `engin`), which blurs title intent (`software engineer`
+drops to 0.681 on sqlite), and typo budgets then apply to stems: `gneomics` (stem `gneomic`) no longer reaches
+`genom`. Plural folding stays the default; Porter is there for corpora where word forms matter more than precision —
+judge it on your own queries.
+
 ## Boosts and geo
 
 `bench/relevance/boosts.ts` adds three checks (run by `pnpm relevance` and guarded in CI):

@@ -34,9 +34,10 @@ application can change backend without touching its search calls.
 
 ## memory backend
 
-An inverted index per text field (term → [doc, tf, …]), BM25 per field × field weight, typo expansion (bounded
-Damerau–Levenshtein over the sorted vocabulary; first-letter typos only when no same-first-letter correction exists), prefix completion (binary search in the sorted
-vocabulary), synonyms, phrase verification against the stored text, AND semantics with a coverage-weighted fallback,
+An inverted index per text field (term → [doc, tf, …]), BM25 per field × field weight, typo expansion (every
+vocabulary term within the typo budget, found by walking the sorted vocabulary as an implicit trie — see
+[typo candidates](#typo-candidates); a different first letter only when strictly closer than any same-first-letter
+term), prefix completion (binary search in the sorted vocabulary), synonyms, phrase verification against the stored text, AND semantics with a coverage-weighted fallback,
 and a head-field bonus (×3 exact, ×1.6 leading). A write marks the index stale; the next search rebuilds in one pass.
 
 Snapshots are immutable gzipped objects in R2 at `<name>/<version>/memory.json.gz` (documents + postings + schema
@@ -111,7 +112,8 @@ objects, manifests, request bodies under the limit, tests).
 | `<p>_docs`              | `rid INTEGER PRIMARY KEY` (insertion order), `id TEXT UNIQUE`, `body` (stored JSON), `s_<hash>` sort columns (+ optional B-tree indexes)                                      |
 | `<p>_fts`               | FTS5, `content=''`, `contentless_delete=1`, `tokenize='unicode61 remove_diacritics 0'`, `prefix='3'`: columns `t0…tn` (analyzer terms per text field) + `kw` (keyword tokens) |
 | `<p>_vocab`, `<p>_vcol` | `fts5vocab` views (`row`, `col`) — term existence and document frequencies                                                                                                    |
-| `<p>_terms`             | typo-candidate vocabulary keyed by (first letter, length) and (second letter, length), refreshed by `refreshTerms()`                                                          |
+| `<p>_terms`             | typo-candidate vocabulary: (first letter, length, term) → document count, refreshed by `refreshTerms()`                                                                       |
+| `<p>_tkeys`             | symmetric-delete keys of those terms: (key, deletions, term), see [typo candidates](#typo-candidates)                                                                         |
 | `<p>_facets`            | whole-index facet counts, refreshed by `refreshStats()`                                                                                                                       |
 | `<p>_meta`              | storage format, schema fingerprint, document count, data version                                                                                                              |
 
@@ -149,29 +151,69 @@ match. The planner is built around these two facts:
 - **Facets**: exact within the window; scaled from it beyond (`facetsExact: false`); precomputed whole-index counts
   serve unfiltered queries.
 - **Typos**: the first round trip also checks the query terms in `fts5vocab`. Only when a term is missing do two more
-  round trips run: candidates from `<p>_terms` (same first letter, length ± budget) → bounded edit distance in JS →
-  re-run with the correction, and a `suggestion` ("did you mean") in its surface form.
+  round trips run: the terms sharing a symmetric-delete key with the typed word (`<p>_tkeys` joined to `<p>_terms`,
+  one statement per word) → bounded edit distance in JS → re-run with the correction, and a `suggestion` ("did you
+  mean") in its surface form. A typo anywhere — including the first letter of a word of ≥ 5 letters — is found by
+  the same lookup; a correction with the typed first letter wins ties on edits. Before the first `refreshTerms()`
+  the live vocabulary is scanned instead (terms with the same first letter, bounded at 20k; then the typed second
+  letter, for inserted or swapped first letters).
   _Why not a trigram FTS5 table for typos?_ A misspelled word shares only some trigrams with the right one, so the
   candidate query has to OR all of its trigrams (`"eng" OR "ngi" OR … "ner"`); common trigrams (`ing`, `ner`) match
   a large share of the vocabulary, and since every yielded row is billed, ranking those candidates costs thousands of
-  rows per typo. Keying the vocabulary by (first letter, length ± 2) bounds the candidates to a narrow B-tree range
-  (roughly 1–3% of the vocabulary).
-- **Typos in the first letter** (words of ≥ 5 letters): only when the same-first-letter candidates give no
-  correction, one more round trip reads a second key: terms whose _second_ letter is the typed second letter
-  (`xoftware` → software) or the typed first letter (`oftware`), and terms whose first letter is the typed second
-  letter (`osftware`, `xsoftware`). Those are B-tree ranges too (an index on `(lead2, len, df)`), each capped at
-  20,000 rows; same-first-letter candidates win ties on edits. Measured on D1 at 50k documents: +350–900 rows read
-  and +1 round trip (≈ +20–30 ms locally) for those queries only; other queries cost exactly what they did. Without
-  `refreshTerms()` only swaps and insertions are found (`fts5vocab` is ordered by term, so the second-letter key
-  needs the table). The trigram tokenizer works on D1 and Durable Objects (verified) if you want substring
-  search on a short field.
+  rows per typo. Delete keys are exact-match B-tree lookups. The trigram tokenizer works on D1 and Durable Objects
+  (verified) if you want substring search on a short field.
 - **Partial matches**: when no document matches every word, the query is re-run with OR (`meta.fallback`).
 - **Prefix**: the last word becomes `("eng" OR "eng"*)` — the exact form counts twice in BM25, so "engineer" outranks
   "engineering" while still completing.
 
-Round trips: 1 for most queries, 2 for broad sorted queries and partial-match fallbacks, 3 for typo corrections (4 for
-a typo in the first letter). On a
+Round trips: 1 for most queries, 2 for broad sorted queries and partial-match fallbacks, 3 for typo corrections. On a
 Durable Object the whole search runs inside the object, so round trips are in-process.
+
+### Typo candidates
+
+Both backends correct a word with the same rule (`bestCorrection`): the fewest edits (insert, delete, substitute, swap
+two adjacent letters; 1 edit for words of 4–7 letters, 2 from 8), then the typed first letter, then the most
+documents. They differ in how they find the candidates, each with a published algorithm rather than a scan:
+
+- **memory — trie walk** (`fuzzyTerms`, adapted from MiniSearch's `fuzzySearch`, MIT): the sorted vocabulary is an
+  implicit trie. Each term reuses the edit-distance rows of the prefix it shares with the previous term; when a
+  prefix's row exceeds the budget, every term with that prefix is skipped (galloping search). No structure beyond
+  the sorted array the index already keeps.
+- **sqlite — symmetric deletes** (SymSpell, MIT): two words within _d_ edits share a key made by deleting at most _d_
+  letters from each. `refreshTerms()` stores the keys of every vocabulary term (its first 7 letters with up to 2
+  deleted — up to 1 for words of ≤ 5 letters, which only meet 1-edit queries — ≈ 25 rows per term) and a lookup
+  reads the typed word's keys (≤ 29) with at most its budget's deletions: exact B-tree ranges, a typo at any
+  position. `refreshTerms()` is incremental (keys are written for new terms and deleted for vanished ones only).
+
+Measured — memory, `bench/local/fuzzy-vocab.ts` (synthetic words, 400 random typos, 30% at the first letter):
+
+| Vocabulary | Linear scan (before), avg / p95 | `fuzzyTerms`, avg / p95 | Right word among candidates, before → after |
+| ---------- | ------------------------------- | ----------------------- | ------------------------------------------- |
+| 10,000     | 1.8 / 5.1 ms                    | 0.7 / 1.0 ms            | 98.0% → 99.0%                               |
+| 50,000     | 7.3 / 17.6 ms                   | 1.0 / 1.9 ms            | 97.5% → 99.3%                               |
+| 100,000    | 14.8 / 37.9 ms                  | 2.3 / 4.5 ms            | 94.0% → 97.8%                               |
+| 500,000    | 87.1 / 219 ms                   | 6.3 / 10.6 ms           | 94.3% → 97.8%                               |
+
+sqlite on local D1 (Miniflare), `bench/local/typo-vocab.ts` (synthetic words in two documents each, 200 random
+typos, 30% at the first letter; "rows read" is the whole search):
+
+| Vocabulary | Rows read per typo search, avg (max), before → after | Round trips | p50 / p95 ms, before → after | Corrected (first letter), before → after | First `refreshTerms()`: rows written, before → after |
+| ---------- | ---------------------------------------------------- | ----------- | ---------------------------- | ---------------------------------------- | ---------------------------------------------------- |
+| 10,000     | 511 (2,103) → 152 (457)                              | 3.29 → 3    | 51 / 79 → 45 / 61            | 97.0% (92.0%) → 97.0% (92.0%)            | 20k → 279k                                           |
+| 50,000     | 2,250 (8,600) → 297 (1,783)                          | 3.29 → 3    | 70 / 150 → 58 / 119          | 90.5% (83.7%) → 91.5% (85.7%)            | 100k → 1.4M                                          |
+| 100,000    | 5,068 (21,427) → 574 (2,947)                         | 3.27 → 3    | 103 / 280 → 53 / 73          | 93.0% (86.0%) → 94.5% (92.0%)            | 200k → 2.8M                                          |
+
+A search whose word has no correction at all read 246 / 1,232 / 2,462 rows before (the whole same-letter range) and
+13 now. Later refreshes of an unchanged index write 1 row either way.
+
+The keys cost storage and a one-time write: ≈ 25 rows (≈ 0.7 KB) per vocabulary term, 34 MB at 50k terms; an
+unchanged index writes nothing on refresh.
+
+Alternatives measured and not used (50k-term vocabulary, same typos): MiniSearch's `SearchableMap.fuzzyGet` as a
+dependency — 0.6 ms, but a radix tree costs +15 MB at 50k terms (+29 MB at 100k) in a 128 MB isolate and counts a
+swap as two edits (right word found for 82.5% of typos); mnemonist's in-memory SymSpell — 0.13 ms but ≈ 185 MB at 50k
+terms; mnemonist's BK-tree — 25 ms (slower than the scan); fastest-levenshtein in the scan — 5× faster per pair but no
+swaps. A SymSpell prefix of 5 or 6 letters (fewer keys: 15 / 20 per term) reads 4–15× more rows per lookup than 7.
 
 ### Migrations
 
