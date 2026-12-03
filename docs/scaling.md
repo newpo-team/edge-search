@@ -12,7 +12,7 @@ from [benchmarks.md](benchmarks.md) (synthetic job postings, ≈ 920 B of JSON e
 | 1M – 3M documents                                                      | `sqlite`, or `sharded` with 2 shards   | one database still fits; shard when broad queries get slow              |
 | 3M – 100M documents                                                    | `sharded` (power-of-two N)             | 10 GB per shard; latency ≈ the slowest shard                            |
 | many small tenants                                                     | `sqlite` per tenant in Durable Objects | one object per tenant, storage $0.20/GB-month                           |
-| 100M+ or cold archives                                                 | `segments` (not built)                 | see [segments-design.md](segments-design.md)                            |
+| 100M+, or large indexes searched rarely / read-mostly                  | `segments` in R2                       | storage ~50× cheaper than D1, no shard fan-out; see the decision guide  |
 
 ## Size a memory index
 

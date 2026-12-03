@@ -266,7 +266,7 @@ async function runSegment(
       o.mode === 'or' ? p.optional.reduce((a, c) => a + cost0(c), 0) : Infinity,
     );
     for (const e of [...p.edges]) {
-      if (!e.clause || cost0(e.clause) <= 32 * leadCost) continue;
+      if (!e.clause || cost0(e.clause) <= 4 * leadCost) continue;
       p.required = p.required.filter((c) => c !== e.clause);
       p.edges = p.edges.filter((x) => x !== e);
       p.rowRanges = [...p.rowRanges, e.r];
