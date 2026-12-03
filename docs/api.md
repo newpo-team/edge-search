@@ -11,7 +11,7 @@ reference).
 - [Filters](#filters)
 - [SearchResponse](#searchresponse)
 - [Backends](#backends): [memory](#edge-searchmemory) · [sqlite](#edge-searchsqlite) · [sharded](#edge-searchsharded) ·
-  [worker](#edge-searchworker)
+  [worker](#edge-searchworker) · [hybrid](#edge-searchhybrid)
 - [Text helpers](#text-helpers)
 - [Errors](#errors)
 
@@ -218,6 +218,50 @@ capped at 1000 — use cursors for deeper paging.
 
 A deployable Worker. See [`packages/worker/wrangler.example.jsonc`](../packages/worker/wrangler.example.jsonc) and
 [docs/worker.md](worker.md) for the HTTP API, auth, RPC, ingestion and exports.
+
+### `@edge-search/hybrid`
+
+Keyword + vector search over any backend ([hybrid.md](hybrid.md)). `HybridIndex` implements `SearchIndex`.
+
+```ts
+import { HybridIndex, workersAiEmbedder, MemoryVectorStore } from '@edge-search/hybrid';
+
+const ix = new HybridIndex<Clip>({
+  keyword, // any SearchIndex: the source of truth
+  spaces: [{ name: 'text', store: env.VEC, embedder: workersAiEmbedder(env.AI), embed: ['caption', 'transcript'] }],
+  tenant: { field: 'ownerId', mode: 'filter' }, // or 'namespace'
+  metadata: { videoId: 'string', duration: 'number' },
+  fusion: { k: 60, keywordWeight: 1, fallbackWeight: 0.25, candidates: 50 },
+  defaultMode: 'hybrid',
+  vectorBatch: 1000,
+});
+await ix.search({
+  q,
+  filters: { ownerId },
+  hybrid: { mode, weights, k, fallbackWeight, candidates, vectors, minScore, explain },
+});
+await ix.upsert(docs); // → { count, …, vectors: { text: { upserted, deleted, embedded, mutationIds } } }
+await ix.remove(ids);
+await ix.setVectors('frames', [{ id, values }]); // → { upserted, missing, … }
+await ix.indexVectors(storedDocs); // embed + write vectors only
+await ix.backfill(asyncPagesOfDocs); // streamed backfill
+await ix.vectorStatus(); // describe() per space
+ix.requiredMetadataIndexes();
+ix.setupCommands({ text: 'clips-text' });
+```
+
+| Space option                      | Meaning                                                                                                                                         |
+| --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `name`                            | `[a-z][a-z0-9_]*`, not `keyword`                                                                                                                |
+| `store`                           | a Vectorize binding (or any `VectorStore`)                                                                                                      |
+| `embedder`                        | `workersAiEmbedder(env.AI, { model, dimensions, batchSize, maxChars, queryPrefix, … })` or your own `{ model, dimensions, embed(texts, kind) }` |
+| `embed`                           | fields (or a function) giving the text to embed; default: the schema's text fields                                                              |
+| `vectorField`                     | document field with a vector you computed (stripped before the keyword write)                                                                   |
+| `dimensions`                      | required without an embedder                                                                                                                    |
+| `weight`, `minScore`, `onMissing` | fusion weight (1), drop weaker matches, `'keep'` / `'delete'` the stored vector when an upsert has none                                         |
+
+Also exported: `MemoryVectorStore` (exact, Vectorize semantics, for tests and local dev), `hashEmbedder` (deterministic
+test embedder), `weightedRrf`, `translateFilters`, `vectorMetadata`, `WORKERS_AI_MODELS`, `VECTORIZE_LIMITS`.
 
 ## Text helpers
 

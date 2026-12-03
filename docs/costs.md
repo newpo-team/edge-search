@@ -81,6 +81,21 @@ that is busy continuously costs ≈ 0.125 GB × 2.6M s ≈ 324k GB-s ≈ $4 per 
   ≈ 137 billion rows read ≈ $112/month beyond the included 25 billion; fewer facets or a smaller `window` cut this
   proportionally. Latency with 4 shards and `rankWindow` 250k: p50 ≈ 70 ms, p95 ≈ 230 ms (server, estimated).
 
+## Hybrid search
+
+Hybrid indexes ([hybrid.md](hybrid.md)) add Vectorize and Workers AI. Computed from list prices, not yet measured on
+Vectorize (prices checked 2026-12-03; Workers Paid
+includes 50M queried + 10M stored vector dimensions per month and 10,000 Workers AI neurons per day):
+
+| Item                         | Price beyond included                                                                               | 768-dimension vectors                                                    |
+| ---------------------------- | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| Vectorize queried dimensions | $0.01 / million                                                                                     | ≈ $0.0077 per 1,000 queries                                              |
+| Vectorize stored vectors     | each stored vector also counts as queried dimensions once a month, + $0.05 / 100M stored dimensions | ≈ $8.06 per 1M vectors per month                                         |
+| Workers AI embeddings        | bge-base-en-v1.5 $0.067 / M tokens; embeddinggemma-2 $0.0017 / M tokens                             | queries ≤ $0.0013 per 1,000; documents ≈ $4 per 1M clips once (bge-base) |
+
+A hybrid query therefore adds about $0.009 per 1,000 queries to the keyword cost; the stored vectors (≈ $8 per
+million per month at 768 dimensions) usually dominate. Fewer dimensions (bge-small: 384) halve both.
+
 ## Keeping costs down
 
 - Request facets only when shown; send `prefix: false` on submitted searches.

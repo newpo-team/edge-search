@@ -23,6 +23,7 @@ query runs in your Worker, and an idle index costs only storage.
 | [`@edge-search/sqlite`](packages/backend-sqlite)   | FTS5 on D1 / Durable Object SQLite / node:sqlite (millions per shard)             |
 | [`@edge-search/sharded`](packages/backend-sharded) | scatter-gather over N shards                                                      |
 | [`@edge-search/worker`](packages/worker)           | the deployable search Worker                                                      |
+| [`@edge-search/hybrid`](packages/hybrid)           | hybrid keyword + vector search: Vectorize, Workers AI or your own embeddings, RRF |
 
 ## Quick start
 
@@ -124,7 +125,7 @@ one shard of the split measured alone.
 
 ## Documentation
 
-- [Releasing & internal consumers](docs/releasing.md) · [API reference](docs/api.md) · [Ranking boosts & geo](docs/ranking.md) · [Architecture](docs/architecture.md) · [Scaling guide](docs/scaling.md) ·
+- [Releasing & internal consumers](docs/releasing.md) · [API reference](docs/api.md) · [Hybrid search](docs/hybrid.md) · [Ranking boosts & geo](docs/ranking.md) · [Architecture](docs/architecture.md) · [Scaling guide](docs/scaling.md) ·
   [Cost guide](docs/costs.md) · [Sharding](docs/sharding.md) · [Search Worker](docs/worker.md)
 - [Benchmarks](docs/benchmarks.md) · [Relevance](docs/relevance.md) ·
   [FTS5 in Durable Objects](docs/durable-objects.md) · [Limitations](docs/limitations.md) ·

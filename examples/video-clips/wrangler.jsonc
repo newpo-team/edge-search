@@ -1,0 +1,13 @@
+// A video clip library with hybrid search. Create the resources first (see README.md), then fill in the ids.
+{
+  "name": "example-video-clips",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "d1_databases": [{ "binding": "DB", "database_name": "clips", "database_id": "<id>" }],
+  "vectorize": [{ "binding": "CLIPS_TEXT", "index_name": "clips-text" }],
+  // Optional: frame embeddings you compute elsewhere (e.g. a multimodal model on keyframes).
+  // "vectorize": [{ "binding": "CLIPS_TEXT", "index_name": "clips-text" }, { "binding": "FRAMES", "index_name": "clips-frames" }],
+  "ai": { "binding": "AI" },
+  "vars": { "EMBED_MODEL": "@cf/baai/bge-base-en-v1.5" },
+  // Secrets: ADMIN_KEY (writes), BENCH_KEY (only for the /bench routes).
+}

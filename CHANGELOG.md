@@ -15,6 +15,20 @@ All packages share one version.
   deprecated (v2 only, buffered).
 - `bench/local/memory-peak.ts` (smallest heap each snapshot load / save completes under, v2 vs v3) and a guard test.
 
+- `@edge-search/hybrid`: hybrid keyword + vector search. `HybridIndex` wraps any index with Cloudflare Vectorize
+  vector spaces (Workers AI embeddings — six known models — or vectors you supply on write and query), runs both
+  sides in parallel and fuses them with weighted reciprocal rank fusion (partial-match keyword fallbacks
+  down-weighted). Tenant scoping by metadata filter or namespace, required on every search and re-checked on every
+  vector hit; filters pushed into Vectorize metadata where possible, checked on candidates otherwise; the keyword
+  index stays the source of truth (stale vectors are dropped at query time); idempotent writes batched within
+  Vectorize limits; `setVectors`, streamed `backfill`, per-isolate query-embedding cache; `MemoryVectorStore` (exact,
+  Vectorize semantics) for tests and local development. Docs: docs/hybrid.md.
+- Worker: `hybrid` index option; `hybrid` search options over HTTP and RPC; `POST /vectors` (NDJSON stream),
+  resumable `POST /vectors/backfill` (self-continuing through the queue), `GET /vectors/status`; RPC `setVectors`,
+  `backfillVectors`, `vectorStatus`.
+- `examples/video-clips`: a per-user video clip library with hybrid search; `pnpm relevance:hybrid` (judged clip set:
+  NDCG@10 paraphrased 0.28 → 0.83, exact 0.66 → 0.96, keyword → hybrid with bge-base-en-v1.5).
+
 ### Changed
 
 - **Streaming I/O everywhere in Workers** (128 MB isolates): no path reads or writes a whole object or body into
