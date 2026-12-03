@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
 import { compareSearches, DualWriteIndex, type SearchSchema } from '@edge-search/core';
+import { runContract, type Product } from '@edge-search/core/testing';
 import { moveChunk, sampleCheck, SqliteIndex, type MoveCursor, type MovePair } from '../src/index.js';
 import { nodeDriver } from '../src/node.js';
 
@@ -181,3 +182,18 @@ describe('DualWriteIndex', () => {
     expect(() => readNew.setMode('sideways' as never)).toThrow(/mode/);
   });
 });
+
+// The wrapper behaves like any index in every mode: writes land on both sides, reads come from the chosen one.
+for (const [mode, readFrom] of [
+  ['dual', 'old'],
+  ['dual', 'new'],
+  ['new', 'old'],
+] as const) {
+  runContract(`DualWriteIndex ${mode} (reads ${mode === 'new' ? 'new' : readFrom})`, async (s, docs) => {
+    const side = (n: string) =>
+      new SqliteIndex<Product>({ driver: nodeDriver(new DatabaseSync(':memory:')), name: n, schema: s });
+    const ix = new DualWriteIndex<Product>({ old: side('a'), new: side('b'), mode, readFrom });
+    await ix.upsert(docs);
+    return ix;
+  });
+}
