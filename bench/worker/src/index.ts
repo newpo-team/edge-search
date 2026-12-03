@@ -12,7 +12,7 @@
 import type { Doc, SearchIndex } from '@edge-search/core';
 import { ShardedIndex } from '@edge-search/sharded';
 import { d1Driver, SqliteIndex, type D1Like } from '@edge-search/sqlite';
-import { jobs, jobSchema } from '../../generator/jobs.ts';
+import { jobGeoSchema, jobs, jobSchema } from '../../generator/jobs.ts';
 
 type Env = Record<string, unknown> & { BENCH_KEY?: string };
 
@@ -27,6 +27,8 @@ const LAYOUTS: Record<string, string[]> = {
 };
 
 let rankWindow = 0;
+/** `geo=1`: documents carry a lat/lng point and the schema declares it (shards built with `build.ts --geo`). */
+let geo = false;
 let overrides: Record<string, number> = {};
 
 function shards(env: Env, layout: string): SqliteIndex[] {
@@ -38,7 +40,7 @@ function shards(env: Env, layout: string): SqliteIndex[] {
     return new SqliteIndex({
       driver: d1Driver(db),
       name: 'jobs',
-      schema: jobSchema,
+      schema: geo ? jobGeoSchema : jobSchema,
       window: 1000,
       rankWindow,
       ...overrides,
@@ -50,11 +52,14 @@ const cache = new Map<string, { ix: SearchIndex<Doc>; parts: SqliteIndex[] }>();
 
 /** One index object per layout and isolate (as the real search Worker keeps them). */
 function index(env: Env, layout: string): { ix: SearchIndex<Doc>; parts: SqliteIndex[] } {
-  const key = `${layout}:${rankWindow}:${JSON.stringify(overrides)}`;
+  const key = `${layout}:${rankWindow}:${geo}:${JSON.stringify(overrides)}`;
   const hit = cache.get(key);
   if (hit) return hit;
   const parts = shards(env, layout);
-  const ix = parts.length === 1 ? parts[0]! : new ShardedIndex({ name: 'jobs', schema: jobSchema, shards: parts });
+  const ix =
+    parts.length === 1
+      ? parts[0]!
+      : new ShardedIndex({ name: 'jobs', schema: geo ? jobGeoSchema : jobSchema, shards: parts });
   const v = { ix: ix as SearchIndex<Doc>, parts };
   cache.set(key, v);
   return v;
@@ -67,6 +72,7 @@ export default {
       return new Response('unauthorized', { status: 401 });
     const layout = url.searchParams.get('layout') ?? '1';
     rankWindow = Number(url.searchParams.get('rankWindow') ?? 0);
+    geo = url.searchParams.get('geo') === '1';
     overrides = JSON.parse(url.searchParams.get('opts') ?? '{}') as Record<string, number>;
     const t0 = Date.now();
     try {
@@ -75,7 +81,7 @@ export default {
         const count = Math.min(50_000, Number(url.searchParams.get('count') ?? 1000));
         const seed = Number(url.searchParams.get('seed') ?? 1);
         const { ix } = index(env, layout);
-        const r = await ix.upsert(jobs({ seed, start, count }) as Iterable<Doc>);
+        const r = await ix.upsert(jobs({ seed, start, count, geo }) as Iterable<Doc>);
         return Response.json({ ...r, ms: Date.now() - t0 });
       }
       if (url.pathname === '/remove' && req.method === 'POST') {

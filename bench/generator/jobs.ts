@@ -24,6 +24,9 @@ export type Job = {
   /** Days since 2020-01-01. */
   posted_day: number;
   visa_sponsor: boolean;
+  /** Only with `jobs({ geo: true })`: the city centre ± ≈ 25 km (remote jobs have no point). */
+  lat?: number;
+  lng?: number;
 };
 
 /** mulberry32: tiny, fast, good-enough PRNG. */
@@ -135,6 +138,22 @@ const CITIES: ReadonlyArray<readonly [string, string]> = [
   ['San Antonio', 'TX'], ['Fort Worth', 'TX'], ['Plano', 'TX'], ['Birmingham', 'AL'], ['Memphis', 'TN'], ['Honolulu', 'HI'],
 ]; // prettier-ignore
 
+/** Approximate city centres (lat, lng) in CITIES order — geo benchmarks only (`jobs({ geo: true })`). */
+const COORDS: ReadonlyArray<readonly [number, number]> = [
+  [40.71, -74.01], [37.77, -122.42], [47.61, -122.33], [30.27, -97.74], [42.36, -71.06], [41.88, -87.63],
+  [34.05, -118.24], [37.34, -121.89], [37.39, -122.08], [37.37, -122.04], [37.44, -122.14],
+  [47.67, -122.12], [32.78, -96.8], [29.76, -95.37], [33.75, -84.39], [39.74, -104.99], [38.91, -77.04],
+  [39.95, -75.17], [40.44, -80.0], [35.78, -78.64], [35.23, -80.84], [25.76, -80.19], [27.95, -82.46],
+  [28.54, -81.38], [33.45, -112.07], [32.72, -117.16], [33.68, -117.83], [45.52, -122.68], [40.76, -111.89],
+  [44.98, -93.27], [42.33, -83.05], [42.28, -83.74], [39.96, -83.0], [41.5, -81.69], [39.1, -84.51],
+  [36.16, -86.78], [38.63, -90.2], [39.1, -94.58], [39.29, -76.61], [40.74, -74.17], [40.73, -74.08],
+  [40.36, -74.66], [41.76, -72.69], [41.05, -73.54], [41.82, -71.41], [43.07, -89.4], [43.04, -87.91],
+  [39.77, -86.16], [38.25, -85.76], [29.95, -90.07], [35.47, -97.52], [41.26, -95.93],
+  [35.08, -106.65], [36.17, -115.14], [43.62, -116.2], [38.58, -121.49], [37.8, -122.27], [37.35, -121.96],
+  [42.37, -71.11], [35.99, -78.9], [37.54, -77.44], [38.88, -77.1], [43.16, -77.61], [42.89, -78.88],
+  [29.42, -98.49], [32.76, -97.33], [33.02, -96.7], [33.52, -86.8], [35.15, -90.05], [21.31, -157.86],
+]; // prettier-ignore
+
 const SYL = [
   'ar',
   'bel',
@@ -236,7 +255,7 @@ export function companyName(i: number): string {
 }
 
 /** The i-th job of a corpus. */
-export function job(seed: number, i: number): Job {
+export function job(seed: number, i: number, geo = false): Job {
   const r = rng(seed * 1_000_003 + i * 2_654_435_761);
   let w = r() * TOTAL_WEIGHT;
   let fam = FAMILIES[0]!;
@@ -253,7 +272,8 @@ export function job(seed: number, i: number): Job {
   let title = isNumeral ? `${role} ${level}` : level ? `${level} ${role}` : role;
   if (spec) title += r() < 0.5 ? `, ${spec}` : ` - ${spec}`;
   const company = companyName(zipf(r, COMPANIES));
-  const [city, state] = CITIES[zipf(r, CITIES.length)]!;
+  const ci = zipf(r, CITIES.length);
+  const [city, state] = CITIES[ci]!;
   const remote = r() < 0.18;
   const nSkills = 3 + Math.floor(r() * 4);
   const skills = new Set<string>();
@@ -297,14 +317,23 @@ export function job(seed: number, i: number): Job {
     salary_max,
     posted_day: 2000 + Math.floor((i / 1_000_000) * 400 + r() * 30),
     visa_sponsor: visa,
+    ...(geo && !remote ? jitter(COORDS[ci]!, seed, i) : {}),
   };
 }
 
+/** A point within ≈ ±25 km of a city centre, from its own PRNG stream (the other fields don't change with `geo`). */
+function jitter([lat, lng]: readonly [number, number], seed: number, i: number): { lat: number; lng: number } {
+  const g = rng(seed * 7_368_787 + i * 1_597_334_677 + 1);
+  const dLat = (g() - 0.5) * 0.45;
+  const dLng = ((g() - 0.5) * 0.45) / Math.cos((lat * Math.PI) / 180);
+  return { lat: Math.round((lat + dLat) * 1e5) / 1e5, lng: Math.round((lng + dLng) * 1e5) / 1e5 };
+}
+
 /** Streams `count` jobs starting at `start`. */
-export function* jobs(o: { seed?: number; count: number; start?: number }): Generator<Job> {
+export function* jobs(o: { seed?: number; count: number; start?: number; geo?: boolean }): Generator<Job> {
   const seed = o.seed ?? 1;
   const start = o.start ?? 0;
-  for (let i = start; i < start + o.count; i++) yield job(seed, i);
+  for (let i = start; i < start + o.count; i++) yield job(seed, i, o.geo);
 }
 
 /** The schema the benchmarks use (a typical job board). */
@@ -315,3 +344,6 @@ export const jobSchema = {
   facets: ['state', 'employment_type', 'seniority', 'category', 'company'],
   sortable: ['posted_day', 'salary_max'],
 } as const;
+
+/** The benchmark schema plus a geo point (`jobs({ geo: true })`): radius filters and distance sorting. */
+export const jobGeoSchema = { ...jobSchema, geo: { lat: 'lat', lng: 'lng' } } as const;
