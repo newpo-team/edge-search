@@ -83,6 +83,14 @@ All packages share one version.
 
 ### Fixed
 
+- sqlite: `rankWindow` counted rowids, not documents. After deletes left gaps in the rowids, the window
+  (`max(rid) − N`) held far fewer than N documents, so many documents could never be returned by relevance-ranked
+  queries while `total` still counted them (measured on a production job-board shard: 29% of documents). The boundary
+  is now the rowid of the N-th most recent document, stored by the new `refreshRankWindow()` (also run by
+  `refreshStats()`) and estimated from the rowid density until then. The window now applies only to broad queries
+  (more matches than `window`); narrow queries are ranked in full, and a broad query whose window can't fill the page
+  is re-ranked without it. Responses ranked within the window carry `meta.rankWindowed: true`.
+
 - Cursor paging of boosted queries repeated (or skipped) hits across pages when the recency origin defaulted to
   "now": each page recomputed "now", so boosted scores drifted in their last digits and the cursor comparison let the
   previous page's last hits back in. Affected every backend; most visible on sharded indexes. Cursors now pin the time

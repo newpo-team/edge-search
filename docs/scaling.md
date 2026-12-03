@@ -68,7 +68,7 @@ different shards proceed in parallel.
 | ----------------- | ------- | --------------------------------------------------------------------- | ------------------------------------------------------------- |
 | `window`          | 1000    | exact counts/facets for more queries                                  | fewer rows read per query (≈ window × (3 + facets))           |
 | `sortScanLimit`   | 20000   | exact sorting of broader queries (rows read ≈ 4 × matches, per shard) | cheaper sorted queries (window-sorted beyond)                 |
-| `rankWindow`      | off     | —                                                                     | bound latency on big shards: rank only the most recent N docs |
+| `rankWindow`      | off     | —                                                                     | bound latency on big shards: rank broad queries among the most recent N docs (refresh with `refreshStats()`) |
 | `prefixIndex`     | `[3]`   | `[2, 3]`: faster 2-letter prefixes (+17% size)                        | `false`: smallest index                                       |
 | `minPrefixLength` | 3       | fewer, cheaper completions                                            | 2-letter typeahead (slow on big shards without `[2]`)         |
 | `indexSortable`   | true    | —                                                                     | `false` / a list: −1 row written per doc per field            |
@@ -80,8 +80,8 @@ ranking cost); request facets only when the UI shows them (each facet adds ≈ 1
 
 When documents are inserted roughly in time order (job postings, news, listings), the window semantics line up with
 what users want: counts and facets beyond the window are estimated from the most recent matches, and `rankWindow`
-ranks only among the most recent N documents. For corpora where old documents are as important as new ones, shard
-instead.
+ranks broad queries only among the most recent N documents (narrow queries are always ranked in full). For corpora
+where old documents are as important as new ones, shard instead.
 
 ## Keeping counts exact
 
