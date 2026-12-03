@@ -53,7 +53,7 @@ jobs:
           mkdir smoke && cd smoke && echo '{"name":"smoke","type":"module","private":true}' > package.json
           npm install ../packs/edge-search-core-*.tgz ../packs/edge-search-sqlite-*.tgz ../packs/edge-search-memory-*.tgz ../packs/edge-search-sharded-*.tgz ../packs/edge-search-segments-*.tgz
           cp ../scripts/smoke-pack.mjs . && node --no-warnings smoke-pack.mjs
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: packages
           path: packs/*.tgz
