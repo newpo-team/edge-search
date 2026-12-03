@@ -6,8 +6,37 @@ All packages share one version.
 
 ## [Unreleased]
 
+### Fixed
+
+- sqlite: after `refreshStats()`, an unfiltered faceted query on an index no larger than `window` returned empty facet
+  counts from the second search on (the window was skipped, but the precomputed counts were only read for indexes
+  larger than the window). Small indexes now keep counting in the window; whenever the window is skipped the
+  precomputed counts are used.
+
 ### Added
 
+- Disjunctive facets: `disjunctiveFacets: true | string[]` counts a facet without the filter on its own field
+  (multi-select filter UIs), in the same request and round trip. Memory: one more match pass; sqlite: one more window
+  statement per disjunctive facet with an active filter (measured rows read and latency in api.md); sharded: per
+  shard, summed. Worker GET: `disjunctiveFacets=1|a,b`. Contract tests on every backend.
+- Typos in the first letter (`xoftware`, `oftware`, `osftware` → software) for words of ≥ 5 letters, when no
+  same-first-letter correction exists. Memory: one more vocabulary scan with a two-letter test; sqlite: a second
+  candidate key on the vocabulary table (`lead2`, indexed `(lead2, len, df)`), read in one extra round trip only for
+  those queries (+350–900 rows on D1 at 50k documents), option `firstLetterTypos` (default true). Relevance: the main
+  judged set is unchanged (NDCG@10 0.918 / 0.931 / 0.933); a new first-letter typo set goes from 0.474 / 0.457 / 0.428
+  to 0.890 / 0.949 / 0.949 (memory / sqlite / sharded), guarded in CI.
+- Result grouping: `collapse: { field, depth? }` returns the best hit per value of a keyword field with
+  `hit.group = { value, count }`; `total` and cursors count groups, `meta.matches` counts documents. Exact in memory;
+  sqlite groups the first `depth` matches in result order in the same round trip (+360–815 rows read on D1 at 50k
+  documents) and says so with `collapseExact: false` when the matches did not fit; sharded merges groups across
+  shards (counts summed). Worker GET: `collapse=field&collapseDepth=n`. Contract tests on every backend.
+- Worker: scoped API keys in `SEARCH_API_KEYS` (JSON: `indexes`, `ops` read / write / admin, `key` or its `sha256`,
+  `rateLimit`), per-key rate limits through the Workers Rate Limiting binding (`rateLimits.keys` default,
+  `rateLimits.anonymous` per IP for public searches; 429 `rate_limited`). `SEARCH_ADMIN_KEYS` / `SEARCH_KEYS` work as
+  before. Index listings show only the key's indexes. New module `auth.ts` (exported: `authenticate`, `authorize`,
+  `rateLimit`).
+- `bench/local/d1-proxy.ts` (a Miniflare D1 for cost measurements from Node) and cost scripts
+  `disjunctive-cost.ts`, `typo-cost.ts`, `collapse-cost.ts`; a first-letter typo set in the relevance evaluation.
 - `@edge-search/core` streaming helpers: `gzipStream` / `gunzipStream`, `readLines` (bounded line length),
   `ndjsonStream`, `readBounded` / `limitBytes`, `putStream` (unknown-length stream → R2, multipart), `BlobWriter`,
   `blobStream`, `readNdjsonObject`. `BlobStore` gains optional `createMultipartUpload` (an `R2Bucket` has it).
@@ -31,6 +60,12 @@ All packages share one version.
 
 ### Changed
 
+- sqlite storage format 2: the typo vocabulary table gains a `lead2` column and index, added in place when an index is
+  opened (filled by the next `refreshTerms()`, which now writes ≈ 2 rows per kept term). Older releases refuse to
+  open a format-2 index.
+- Worker: the routes behind the admin keys are now two operations (`write`: documents, delete, ingest, vectors,
+  backfill; `admin`: stats, maintenance, export, snapshot, vector status); legacy admin keys hold both, so nothing
+  changes for them.
 - **Streaming I/O everywhere in Workers** (128 MB isolates): no path reads or writes a whole object or body into
   memory any more. See the [memory budget](docs/architecture.md#memory-budget).
   - Memory snapshots use **format v3**, gzipped NDJSON streamed both ways (header, one line per document, posting
@@ -48,11 +83,6 @@ All packages share one version.
 
 ### Fixed
 
-- sqlite: after `refreshStats()`, an unfiltered faceted query on an index no larger than `window` returned empty facet
-  counts from the second search on (the window was skipped, but the precomputed counts were only read for indexes
-  larger than the window). Small indexes now keep counting in the window; whenever the window is skipped the
-  precomputed counts are used.
-
 - Cursor paging of boosted queries repeated (or skipped) hits across pages when the recency origin defaulted to
   "now": each page recomputed "now", so boosted scores drifted in their last digits and the cursor comparison let the
   previous page's last hits back in. Affected every backend; most visible on sharded indexes. Cursors now pin the time
@@ -61,30 +91,6 @@ All packages share one version.
   (all backends, including D1 and Durable Object SQLite) and multi-page sharded walks.
 
 ### Added
-
-- Worker: scoped API keys in `SEARCH_API_KEYS` (JSON: `indexes`, `ops` read / write / admin, `key` or its `sha256`,
-  `rateLimit`), per-key rate limits through the Workers Rate Limiting binding (`rateLimits.keys` default,
-  `rateLimits.anonymous` per IP for public searches; 429 `rate_limited`). `SEARCH_ADMIN_KEYS` / `SEARCH_KEYS` work as
-  before. Index listings show only the key's indexes. New module `auth.ts` (exported: `authenticate`, `authorize`,
-  `rateLimit`).
-
-- Result grouping: `collapse: { field, depth? }` returns the best hit per value of a keyword field with
-  `hit.group = { value, count }`; `total` and cursors count groups, `meta.matches` counts documents. Exact in memory;
-  sqlite groups the first `depth` matches in result order in the same round trip (+360–815 rows read on D1 at 50k
-  documents) and says so with `collapseExact: false` when the matches did not fit; sharded merges groups across
-  shards (counts summed). Worker GET: `collapse=field&collapseDepth=n`. Contract tests on every backend.
-
-- Typos in the first letter (`xoftware`, `oftware`, `osftware` → software) for words of ≥ 5 letters, when no
-  same-first-letter correction exists. Memory: one more vocabulary scan with a two-letter test; sqlite: a second
-  candidate key on the vocabulary table (`lead2`, indexed `(lead2, len, df)`), read in one extra round trip only for
-  those queries (+350–900 rows on D1 at 50k documents), option `firstLetterTypos` (default true). Relevance: the main
-  judged set is unchanged (NDCG@10 0.918 / 0.931 / 0.933); a new first-letter typo set goes from 0.474 / 0.457 / 0.428
-  to 0.890 / 0.949 / 0.949 (memory / sqlite / sharded), guarded in CI.
-
-- Disjunctive facets: `disjunctiveFacets: true | string[]` counts a facet without the filter on its own field (multi-select
-  filter UIs), in the same request and round trip. Memory: one more match pass; sqlite: one more window statement per
-  disjunctive facet with an active filter (measured rows read and latency in api.md); sharded: per shard, summed. Worker
-  GET: `disjunctiveFacets=1|a,b`. Contract tests on every backend.
 
 - Ranking boosts: recency decay on a date field (`exp` / `gauss` / `linear`, bounded by `weight`) and numeric field
   boosts with a modifier and a cap, multiplied with BM25. Schema defaults (`schema.ranking`) and per-request
