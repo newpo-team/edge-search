@@ -28,7 +28,7 @@ a Worker read only the few kilobytes a query needs.
 <prefix>/seg/<id>/dict                  term dictionary: static B-tree, ≈ 16 KiB nodes, interior nodes contiguous
 <prefix>/seg/<id>/typo                  typo candidates: top 2,048 terms by df per (first letter, length)
 <prefix>/seg/<id>/docs, docx            stored documents: deflate-raw blocks of 32 + f64 block offsets
-<prefix>/seg/<id>/rows                  fixed-width doc values per document (stamp, sort / facet / geo slots)
+<prefix>/seg/<id>/c.<field>             doc-value columns: stamp (u32), sort / geo values (f64), facet ordinals (u8/u16/u32)
 <prefix>/seg/<id>/zones                 min / max of every numeric doc value per 4,096 documents
 <prefix>/seg/<id>/ids, idsx             (hash53, hash53', doc) sorted by hash + first hash of every 64 KiB page
 <prefix>/seg/<id>/fv.<k>, fm.<k>        facet values (first-seen order, whole-segment counts, top 1,000)
@@ -40,7 +40,7 @@ a Worker read only the few kilobytes a query needs.
 A segment is a directory of objects rather than one object with sections: range reads cost the same, each section
 streams to its own multipart upload while building, and tombstones can be replaced without touching the rest.
 
-**Numbering.** Documents are numbered by insertion (`i`, oldest first) in stored blocks, rows, zones and ids, and by
+**Numbering.** Documents are numbered by insertion (`i`, oldest first) in stored blocks, columns, zones and ids, and by
 `local = n − 1 − i` (newest first) in postings and tombstones, so every walk visits the newest documents first. Each
 document carries a global **stamp** (insertion sequence) that merges keep; segments cover disjoint, ordered stamp
 ranges (merges are adjacent-only). Cursors store stamps, so they survive merges.
@@ -61,9 +61,21 @@ the summed df of all segments (exact global statistics, unlike per-shard BM25), 
 give a valid bound for any weights. Keyword filter values (`\u0001field\u0001value`) and geohash cells
 (`\u0002cell`) are terms too, with doc-only postings.
 
-**Rows**: `stamp u32` + 8 bytes per sortable field (f64; strings as a tagged NaN carrying an `sv` ordinal; null as
-NaN) + 4 bytes per facet field (value ordinal + 1, or high bit + offset into `fm`) + 16 bytes for a geo point. The
-benchmark job schema uses 40 bytes per document.
+**Columns** (one object per field, by insertion index): `stamp` u32 relative to the segment's base; 8 bytes per sortable
+field (f64; strings as a tagged NaN carrying an `sv` ordinal; null as NaN); facet ordinals in the narrowest width that
+fits the segment (u8 / u16 / u32; a u32 column marks multi-valued documents with the high bit + an offset into
+`fm.<k>`); geo lat / lng f64. The benchmark schema stores 26 bytes per document; a state facet column is 1 MB per
+million documents, so a sparse query reads it in one or two ranged GETs.
+
+**Dense keyword terms** (filter values or trie buckets in ≥ 1/16 of a segment of ≥ 4,096 documents) are stored as a
+bitmap of local doc numbers instead of a posting list — Roaring's dense-container idea: probing sparse candidates
+against `remote: false` or `visa_sponsor: true` touches one or two pages instead of one block per candidate.
+
+**Numeric range terms**: every numeric sortable value is also indexed as keyword terms at 7 precisions of an
+order-preserving 32-bit key (top 32 bits of the double, sign-flipped; shifts 4, 8, … 28) — the trie encoding of
+Lucene's legacy `NumericRangeQuery`, re-implemented. A range filter becomes the union of ≤ ~2 × 15 bucket terms per
+level; only candidates in the two finest edge buckets read their column value. When that union is more than 4× denser
+than the query's cheapest clause, the range is checked on the column instead.
 
 ## Query path (in a Worker)
 
@@ -76,7 +88,7 @@ benchmark job schema uses 40 bytes per document.
    geo cover cells), exclusions, tombstones, row predicates (ranges, radius), zone predicates. The skip data of every
    term (L0 + the first L1 group, plus the first data page) is read in one parallel round trip.
 4. **Execution, range at a time** (`engine.ts`): a range is the current block of the cheapest required clause (the
-   lead). Per range, async loads (blocks, rows) are issued together, then candidates are intersected, filtered and
+   lead). Per range, async loads (blocks, columns) are issued together, then candidates are intersected, filtered and
    scored synchronously. Segments run concurrently and share one bounded top-k list:
    - **counting phase**: the first `countLimit` matches (default 10,000 in total, split across segments, ≥ 1,000 each) are counted exactly and the first
      `window` (1,000 in total, ≥ 200 per segment) give facet counts; no skipping, so totals and facets are exact for queries under the limits;
@@ -107,7 +119,7 @@ Isolate-wide: the shared page LRU (`SharedPageCache`, default 16 MiB in the sear
 
 Proof: `packages/backend-segments/test/memory-bound.test.ts` runs the 66-query suite on 6k and 24k-document indexes
 (2.7 MB and 10.4 MB of objects) with a 256 KiB budget and 8 KiB pages behind a store that rejects reads > 64 KiB: the
-peak held pages were 294 KiB and 328 KiB (≤ 2 × budget), decoded postings ≤ 82 KB, flat while the index grew 4×. In
+peak held pages were 220 KiB and 293 KiB (≤ 2 × budget), decoded postings ≤ 103 KB, flat while the index grew 4×. In
 the R2 benchmark the largest query held [see benchmarks](benchmarks.md#segments-backend-r2).
 
 ## Write path
@@ -115,8 +127,8 @@ the R2 benchmark the largest query held [see benchmarks](benchmarks.md#segments-
 - **`upsert(docs)`** (≤ `maxWriteDocs`, default 10,000): builds a small segment in memory, writes it, tombstones
   older copies of the ids (id-table lookups in every segment, newest first), writes a new manifest and swaps the
   pointer with a **conditional put on its etag** (`onlyIf: etagMatches`; `If-None-Match: *` for the first commit).
-  On a conflict it reloads and retries (the segment objects are reused; stamps are reassigned in the manifest — rows
-  store stamps relative to the segment's base).
+  On a conflict it reloads and retries (the segment objects are reused; stamps are reassigned in the manifest — the
+  stamp column is relative to the segment's base).
 - **`remove(ids)`**: tombstones only.
 - **Readers** hold one manifest for the whole query; everything it references is immutable, so a query sees one
   consistent generation.
@@ -134,21 +146,29 @@ the R2 benchmark the largest query held [see benchmarks](benchmarks.md#segments-
 
 ## Changes from the original design
 
-| Original design                                           | As built                                                                              | Why                                                                                                                                                                                                                 |
-| --------------------------------------------------------- | ------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Dictionary split by 2–3 letter prefix files               | One B-tree object per segment, interior nodes contiguous and prefetched               | Prefix files have unbounded size for skewed prefixes; the B-tree bounds every node at ~16 KiB and costs one leaf GET per term after one interior read.                                                              |
-| 256-doc gzip stored blocks                                | 32-doc deflate-raw blocks                                                             | Hits are scattered: a query fetches one block per hit, so smaller blocks cut bytes per query 8× for +10% storage.                                                                                                   |
-| Bit-packed `facets.bin`                                   | Fixed-width rows (stamp + sort + facet + geo slots) + zone maps                       | R2 GET latency (~40–50 ms) dominates: one row read serves facets, sort keys, range filters and boosts together, and zone maps on the same values give range-filter and sort pruning.                                |
-| Roaring tombstone bitmap                                  | Sorted u32 list + first value per 64 KiB page in the manifest                         | No dependency; probed by page like postings; the merge policy keeps it small.                                                                                                                                       |
-| WAL in a Durable Object merged into results               | Small segments per write batch + tiered merges                                        | Keeps one read path and no extra billing; write latency is a few R2 PUTs. A DO WAL remains an option for high-rate small writes.                                                                                    |
-| Per-term posting reads for each segment one after another | Everything a step needs is requested at once (all segments, all terms, rows + blocks) | Measured: a ranged GET from a Worker takes 40–50 ms (IAD, cold), so latency ≈ the number of sequential steps; a first version spent 15 sequential GETs (≈ 1 s) on a 3k-document smoke index, the as-built path 5–7. |
-| Newest-first order was not specified                      | Postings and tie-breaks newest first                                                  | Lets counting windows, doc-order browsing and block-max ties stop early on recency-shaped data (job postings, listings, news); `insertionOrder` in the contract suite is `false` for this backend.                  |
+| Original design                                           | As built                                                                                 | Why                                                                                                                                                                                                                                                                      |
+| --------------------------------------------------------- | ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Dictionary split by 2–3 letter prefix files               | One B-tree object per segment, interior nodes contiguous and prefetched                  | Prefix files have unbounded size for skewed prefixes; the B-tree bounds every node at ~16 KiB and costs one leaf GET per term after one interior read.                                                                                                                   |
+| 256-doc gzip stored blocks                                | 32-doc deflate-raw blocks                                                                | Hits are scattered: a query fetches one block per hit, so smaller blocks cut bytes per query 8× for +10% storage.                                                                                                                                                        |
+| Bit-packed `facets.bin`                                   | Narrow per-field doc-value columns + zone maps                                           | Measured: a first version used one 40-byte row per document; sparse faceted / range-filtered queries read one 64 KiB row page per match (2,136 GETs for one query at 10M). Narrow columns (1 byte per document for a small facet) are read in coalesced ranges: 20 GETs. |
+| Roaring tombstone bitmap                                  | Sorted u32 list + first value per 64 KiB page in the manifest                            | No dependency; probed by page like postings; the merge policy keeps it small.                                                                                                                                                                                            |
+| WAL in a Durable Object merged into results               | Small segments per write batch + tiered merges                                           | Keeps one read path and no extra billing; write latency is a few R2 PUTs. A DO WAL remains an option for high-rate small writes.                                                                                                                                         |
+| Per-term posting reads for each segment one after another | Everything a step needs is requested at once (all segments, all terms, columns + blocks) | Measured: a ranged GET from a Worker takes 40–50 ms (IAD, cold), so latency ≈ the number of sequential steps; a first version spent 15 sequential GETs (≈ 1 s) on a 3k-document smoke index, the as-built path 5–7.                                                      |
+| Range filters on doc values only                          | Numeric trie terms + dense keyword bitmaps                                               | Measured: `kubernetes aws` + `salary ≥ 150k` read every candidate's value: 5,120 GETs / 47 s cold at 10M; with trie terms (edge buckets verified) and bitmaps, ≈ 280 GETs.                                                                                               |
+| Newest-first order was not specified                      | Postings and tie-breaks newest first                                                     | Lets counting windows, doc-order browsing and block-max ties stop early on recency-shaped data (job postings, listings, news); `insertionOrder` in the contract suite is `false` for this backend.                                                                       |
 
-## Open questions
+## Open problems (measured)
 
-- Typo candidates are per (first letter, length) groups of the 2,048 most frequent terms: rare words are not
-  corrected (same first-letter rule as the other backends).
-- Merges re-analyze stored documents (simple, streaming) — a postings-level merge would be faster and would allow
+- **Worker CPU** is the steady-state cost: 0.3–0.6 s p50 per query at 10M (JavaScript varint decoding and per-range
+  bookkeeping), more for broad queries at 100M. Candidates: batch decoding (fewer awaits per block), a WebAssembly
+  decoder, SIMD-friendly block formats (PFOR / bit-packing instead of varints).
+- **Broad queries are exhaustive**: when the best scores are spread over the whole list (`software engineer`: 20M
+  matches at 100M), block-max bounds skip little; `rankWindow` bounds the work for recency-ordered corpora.
+- **Sorts on fields uncorrelated with insertion order** scan up to `sortScanLimit` matches (then `sortExact: false`);
+  walking the field's trie buckets in value order would make them exact and cheap.
+- **Cold latency is round-trip bound** (40–90 ms per sequential R2 GET): one big segment walks its ranges one after
+  another (fewer reads, more latency); many segments run in parallel (more reads). 5–10M documents per segment
+  balances them.
+- Typo candidates are the 2,048 most frequent terms per (letter, length) group: rare words are not corrected.
+- Merges re-analyze stored documents (simple, streaming); a postings-level merge would be faster and would allow
   `stored` to omit indexed fields.
-- CPU per query in a Worker for very broad queries (millions of matches) — see the benchmark for the measured cost and
-  `rankWindow` for a bound.
