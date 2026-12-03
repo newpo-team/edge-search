@@ -141,7 +141,7 @@ export class SegmentReader {
         const ox = await this.pages.read(this.key('docx'), blk * 8, blk * 8 + 16);
         const a = readF64(ox, 0);
         const b = readF64(ox, 8);
-        const raw = await this.pages.read(this.key('docs'), a, b);
+        const raw = await this.pages.readExact(this.key('docs'), a, b);
         const arr = JSON.parse(fromUtf8(await inflateRaw(raw))) as Doc[];
         for (const i of is) if (Math.floor(i / STORED_BLOCK) === blk) out.set(i, arr[i - blk * STORED_BLOCK]!);
       }),
@@ -379,6 +379,9 @@ export class TermCursor {
   private readonly combinedMul: number;
   private readonly sameWeights: boolean;
   private single: DecodedBlock | null = null;
+  private seq = 0;
+  private lastEnd = -1;
+  private aheadTo = 0;
 
   constructor(
     readonly seg: SegmentReader,
@@ -542,7 +545,20 @@ export class TermCursor {
     const start = k > 0 ? g[k - 1]!.pos : this.l0![s]!.pos;
     const prevLast = k > 0 ? g[k - 1]!.last : s > 0 ? this.l0![s - 1]!.last : -1;
     const count = b === this.nBlocks - 1 ? this.df - b * BLOCK : BLOCK;
-    const bytes = await this.seg.pages.read(this.key, dataBase + start, dataBase + end);
+    // Sequential walks read ahead (the reader's per-query readahead), so a long list costs a few large GETs instead of
+    // one GET per page.
+    const pages = this.seg.pages;
+    this.seq = start === this.lastEnd ? this.seq + 1 : 0;
+    this.lastEnd = end;
+    if (this.seq >= 2 && pages.readahead > pages.pageSize) {
+      const dataEnd = this.e.off + this.e.len;
+      const from = dataBase + start;
+      if (from >= this.aheadTo - pages.pageSize) {
+        this.aheadTo = Math.min(dataEnd, from + pages.readahead);
+        await pages.prefetch(this.key, from, this.aheadTo);
+      }
+    }
+    const bytes = await pages.read(this.key, dataBase + start, dataBase + end);
     const d = decodeBlock(bytes, count, prevLast, this.fieldMul);
     if (this.blocks.size >= 4) {
       const old = this.blocks.keys().next().value!;

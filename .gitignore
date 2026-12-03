@@ -12,3 +12,4 @@ bench/results/raw/
 .DS_Store
 packs/
 bench/segments/.dist/
+__pycache__/

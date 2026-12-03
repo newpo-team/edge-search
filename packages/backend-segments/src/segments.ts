@@ -316,6 +316,16 @@ export class SegmentsIndex<D extends Doc = Doc> implements SearchIndex<D> {
       sortScanLimit: this.o.sortScanLimit ?? 20_000,
       verifyAll: hasPhrase,
     });
+    // Readahead per term cursor: a share of the page budget, 1 page … maxGet.
+    const cursors = Math.max(
+      1,
+      segs.length *
+        Math.max(
+          1,
+          exp.clauses.reduce((a, c) => a + c.terms.length, 0),
+        ),
+    );
+    pages.readahead = Math.max(pages.pageSize, Math.min(1 << 20, Math.floor(pages.budget / (3 * cursors))));
     let mode: 'and' | 'or' = after?.f ? 'or' : 'and';
     let run = await runEngine(plans(mode), opts(mode));
     const anyMatch = (r: typeof run) => r.segs.some((x) => x.counted > 0) || r.top.length > 0;
@@ -494,6 +504,9 @@ export class SegmentsIndex<D extends Doc = Doc> implements SearchIndex<D> {
         cacheHits: pages.stats.cacheHits + pages.stats.sharedHits,
         peakBytes: pages.stats.peakHeld + pages.stats.peakDecoded,
         segments: segs.length,
+        ranges: run.segs.reduce((a, x) => a + x.ranges, 0),
+        skipped: run.segs.reduce((a, x) => a + x.skipped + x.zoneSkipped, 0),
+        dropped: run.segs.reduce((a, x) => a + x.dropped, 0),
         ...(mode === 'or' ? { fallback: true } : {}),
         ...(run.segs.some((x) => !x.sortExact) ? { sortExact: false } : {}),
       },
