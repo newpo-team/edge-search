@@ -9,7 +9,8 @@
       "@edge-search/core/testing": ["../core/testing/contract.ts"],
       "@edge-search/memory": ["../backend-memory/src/index.ts"],
       "@edge-search/sqlite": ["../backend-sqlite/src/index.ts"],
-      "@edge-search/sharded": ["../backend-sharded/src/index.ts"]
+      "@edge-search/sharded": ["../backend-sharded/src/index.ts"],
+      "@edge-search/hybrid": ["../hybrid/src/index.ts"]
     }
   },
   "include": ["src", "test"]
