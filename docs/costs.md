@@ -47,6 +47,7 @@ The first 50M rows written per month are included: ≈ 10M new documents per mon
 | D1                                       | $1.34 (beyond 5 GB included)      |
 | Durable Object SQLite                    | $0.36                             |
 | R2 snapshot / export (gzip ≈ 0.3 KB/doc) | $0.005                            |
+| R2 segments index (0.41 KB/doc)          | $0.006                            |
 
 ## Queries
 
@@ -71,6 +72,28 @@ answering 10M keyword queries a month on 4 shards reads ≈ 42 billion rows: ≈
 **Durable Object shards** add $0.15 per million shard calls and duration while the object is active: a 128 MB object
 that is busy continuously costs ≈ 0.125 GB × 2.6M s ≈ 324k GB-s ≈ $4 per month, so duration is bounded by
 ≈ $4 per shard-month at high query rates (and much less at low rates).
+
+## Segments backend (R2)
+
+Prices checked on developers.cloudflare.com on 2026-12-03: R2 Standard storage $0.015 / GB-month (10 GB-month
+included), Class A $4.50 / million (writes, lists, multipart parts; 1M included), Class B $0.36 / million (reads; 10M
+included), no egress fees; Workers $0.30 / million requests and $0.02 / million CPU-ms beyond 10M requests and 30M
+CPU-ms; subrequests and the Cache API are not billed separately.
+
+**Storage**: 413 bytes per benchmark posting → 41 GB for 100M documents ≈ **$0.62 / month** (D1 would need ~180 GB
+over ~20 databases ≈ $130 / month). Old generations live until `gc()` (default grace 1 h).
+
+**Writes**: an offline bulk load is a handful of multipart uploads (one Class A op per 8–32 MiB part): 100M documents
+≈ 1,500 Class A ops ≈ $0.01, plus the build's CPU (≈ 9–10k documents/s per vCPU-pair container; 100M ≈ 6 container-
+hours ≈ $0.70 on a batch CPU service). An `upsert` call writes one small segment (~12 objects) + tombstone objects +
+a manifest + the pointer.
+
+**Queries** (measured, see [benchmarks.md](benchmarks.md#segments-backend-r2)): cost = request + Worker CPU + R2 reads.
+Cold queries read tens to hundreds of objects (dictionary, posting heads and blocks, doc-value columns, stored blocks);
+warm queries are served by the isolate LRU and the Cache API and cost request + CPU only. CPU is the steady-state cost:
+broad queries decode and score postings in the Worker.
+
+<!-- SEGMENTS-COSTS -->
 
 ## Worked example: a job board with 5M postings
 

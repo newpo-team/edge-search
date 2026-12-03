@@ -14,6 +14,44 @@ from [benchmarks.md](benchmarks.md) (synthetic job postings, ≈ 920 B of JSON e
 | many small tenants                                                     | `sqlite` per tenant in Durable Objects | one object per tenant, storage $0.20/GB-month                           |
 | 100M+, or large indexes searched rarely / read-mostly                  | `segments` in R2                       | storage ~50× cheaper than D1, no shard fan-out; see the decision guide  |
 
+## Decision guide: memory vs sqlite vs sharded vs segments
+
+| Question                                   | memory                   | sqlite (D1 / DO)                | sharded sqlite                       | segments (R2)                                                 |
+| ------------------------------------------ | ------------------------ | ------------------------------- | ------------------------------------ | ------------------------------------------------------------- |
+| Corpus                                     | ≤ ~5 MB gzipped snapshot | ≤ ~5M docs (10 GB per database) | 5M – ~100M (N × 10 GB)               | 10M – billions (no size limit; 0.41 KB per job posting)       |
+| Storage $ per million job postings / month | ~0 (snapshot in R2)      | $1.34 (D1), $0.36 (DO)          | same × documents                     | **$0.006**                                                    |
+| Typical server latency                     | 1–10 ms                  | 30–500 ms                       | slowest shard (≈ 120–540 ms at 5M/4) | cold 1–6 s, warm (Cache API) 0.2–1 s at 10M — see benchmarks  |
+| Who does the work                          | the isolate              | D1 / the Durable Object         | D1 / DOs in parallel                 | the Worker (CPU billed per ms) + R2 reads                     |
+| Writes                                     | rebuild on change        | immediate, 5 rows / doc         | immediate                            | batches → small segments; bulk loads offline; merges          |
+| Exact counts / facets                      | always                   | ≤ window (1,000 matches)        | ≤ window per shard                   | ≤ 10,000 counted / 1,000 faceted, extrapolated beyond         |
+| Best at                                    | small catalogs           | most apps                       | big, write-heavy, latency-sensitive  | huge or read-mostly corpora, archives, cheap storage, recency |
+
+Rules of thumb:
+
+- **Under ~5M documents, use sqlite** (one D1 database or a Durable Object); it is faster and immediate on writes.
+- **5M – 100M with steady writes and latency targets under ~500 ms: sharded sqlite.** Storage ≈ $1.34 per million
+  postings per month on D1 (≈ $130/month at 100M, on ~20 shards).
+- **Use segments when storage size or shard count is the problem** — 100M+ documents, multi-tenant archives, or large
+  indexes that are searched rarely: 100M postings cost ≈ $0.62/month in R2 instead of ≈ $130 in D1, with no 10 GB limit
+  and no shard fan-out. Expect seconds for cold broad queries and pay per query in Worker CPU + R2 reads; put the
+  Cache API in front (enabled by default in the Worker), keep segments large (fewer, bigger segments = fewer reads per
+  query), and set `rankWindow` on recency-ordered corpora so broad queries rank only the newest N documents.
+- Narrow queries (rare terms, selective filters) are cheap on segments at any size; broad queries (millions of
+  matches) cost CPU proportional to the postings scanned — the same shape as sqlite, where FTS5 scores every match.
+
+### Sizing segments
+
+- **Segment size**: build offline segments of 5–16M documents. Each segment adds a dictionary lookup and posting heads
+  per query term (≈ 3 R2 reads cold), so 10 segments of 1M cost ≈ 3× the reads of one segment of 10M; but one huge
+  segment walks its ranges one after another, so very large single segments raise cold latency for broad queries.
+  Several segments of 5–10M each are a good balance (they are searched in parallel).
+- **Page budget** (`pages.budget`, default 16 MiB): more budget = longer readahead = fewer, larger GETs; peak memory per
+  query ≈ budget + 1 MiB per read in flight. Keep budget × concurrent queries per isolate under ~64 MB.
+- **Cache API + isolate LRU**: warm queries read ~0 R2 objects. Dictionary pages, skip data and doc-value columns of
+  popular terms stay hot; the cold numbers are the worst case.
+- **Writes**: batch `upsert` calls (each one is a segment); run `compact()` from cron (merges ≤ 200k documents in the
+  Worker) and `es-segments compact` offline for big merges.
+
 ## Size a memory index
 
 Measured with the benchmark job postings (≈ 920 B each, `bench/local/memory-sizing.ts`, Node 22):

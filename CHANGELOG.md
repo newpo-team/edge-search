@@ -6,6 +6,25 @@ All packages share one version.
 
 ## [Unreleased]
 
+### Added
+
+- **`@edge-search/segments`**: a backend for 100M+ documents — immutable index segments in R2, queried from Workers
+  with ranged GETs only and a bounded amount of memory per query (page budget + a few decoded blocks; proven by a
+  test). Block-max (superblock + block) and MaxScore pruning, dense keyword terms as bitmaps, numeric range filters as
+  trie postings, narrow doc-value columns with zone maps, global BM25 statistics, filters / facets / sorting / typos /
+  prefixes / phrases / synonyms / boosts / geo / highlights / cursors (passes the contract suite; ties and empty
+  queries newest first). Writes add small segments + tombstones and swap a versioned manifest pointer with a
+  conditional put; tiered adjacent-only merges (`compact()`), `gc()`, offline builds (`buildSegments`, `es-segments`
+  CLI: build / attach / compact / merge / gc / info, spill runs, multi-segment) and an HTTP store protocol so offline
+  builds upload through a Worker binding. Pages are cached in an isolate LRU and the Cache API. Measured at 10M and
+  100M documents on R2 ([benchmarks](docs/benchmarks.md#segments-backend-r2)). See
+  [docs/segments-design.md](docs/segments-design.md).
+- Worker: `backend: 'segments'` indexes, `/v1/indexes/:name/store/…` for offline builds, cron compaction + gc.
+- `bench/segments`: benchmark Worker, batch-container build script, runner, CPU attribution from Workers analytics,
+  report.
+- THIRD_PARTY_NOTICES: tinyqueue (ISC), ported for the segments top-k heap; design references (Lucene, Tantivy,
+  block-max WAND / MaxScore, Pagefind).
+
 ## [0.3.0] - 2026-12-03
 
 ### Fixed

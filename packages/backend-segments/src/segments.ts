@@ -10,13 +10,19 @@
  */
 import {
   annotate,
-  bestCorrection,
+  boundedDistance,
+  FIRST_LETTER_MIN_LENGTH,
   boostMultiplier,
+  checkCollapse,
   checkFacets,
+  collapseValue,
+  MAX_COLLAPSE_DEPTH,
   checkNear,
   checkSort,
   coverCells,
   decodeCursor,
+  disjunctiveFields,
+  withoutField,
   distanceKm,
   DEFAULT_FACET_LIMIT,
   docId,
@@ -89,9 +95,19 @@ export interface SegmentsIndexOptions<D extends Doc = Doc> {
 }
 
 /** Resume point: score, sort values, stamp of the last hit; `f` partial-match mode, `t`/`d` boost pinning. */
-type CursorState = { s: number; v: Array<number | string | null> | null; st: number; f?: 1; t?: number; d?: number };
+type CursorState = {
+  s: number;
+  v: Array<number | string | null> | null;
+  st: number;
+  f?: 1;
+  t?: number;
+  d?: number;
+  /** Collapse: groups shown so far. */
+  g?: number;
+};
 
 const MAX_DEPTH = 10_000;
+type NormalizedFilters = ReturnType<typeof normalizeFilters>;
 type RangeF = Extract<ReturnType<typeof normalizeFilters>[number], { op: 'range' }>;
 const PREFIX_WEIGHT = 0.8;
 const SYNONYM_WEIGHT = 0.8;
@@ -232,6 +248,13 @@ export class SegmentsIndex<D extends Doc = Doc> implements SearchIndex<D> {
     let k = boosted ? (after?.d ?? Math.max(boosted.depth, offset + limit + 1)) : offset + limit + 1;
     if (hasPhrase || parsed.exclude.some((t) => t.terms.length > 1)) k = Math.min(MAX_DEPTH, k * 3 + 50);
     if (k > MAX_DEPTH) throw new SearchError('invalid_request', `page × limit is capped at ${MAX_DEPTH}; use cursors`);
+    // Collapse: group the top `depth` candidates (like sqlite); cursors resume by group.
+    const collapse = checkCollapse(s, req);
+    if (collapse)
+      k = Math.max(
+        boosted ? k : 0,
+        collapse.depth ?? Math.min(MAX_COLLAPSE_DEPTH, Math.max(200, 5 * ((after?.g ?? offset) + limit + 1))),
+      );
 
     // ---- terms ----
     const extra: string[] = [];
@@ -250,7 +273,7 @@ export class SegmentsIndex<D extends Doc = Doc> implements SearchIndex<D> {
     if (cells) for (const c of cells) extra.push(geoTerm(c));
     const exp = await this.expand(segs, parsed, req.fuzzy !== false, extra);
     const N = Math.max(1, m.docs);
-    const plans = (mode: 'and' | 'or'): SegPlan[] => {
+    const plans = (mode: 'and' | 'or', fs: NormalizedFilters = filters): SegPlan[] => {
       let docsBefore = 0;
       return segs.map((seg, o) => {
         const cur = (t: string, w: number, isText: boolean): TermCursor | null => {
@@ -265,7 +288,7 @@ export class SegmentsIndex<D extends Doc = Doc> implements SearchIndex<D> {
         }));
         const required: Clause[] = [];
         const exclude: Clause[] = [];
-        for (const f of filters) {
+        for (const f of fs) {
           if (f.op === 'range') continue;
           const parts = (vals: string[]) =>
             vals.map((v) => cur(kwTerm(f.field, v), 0, false)).filter((x): x is TermCursor => !!x);
@@ -283,7 +306,7 @@ export class SegmentsIndex<D extends Doc = Doc> implements SearchIndex<D> {
         }
         const rowRanges: RangeF[] = [];
         const edges: SegPlan['edges'] = [];
-        for (const f of filters) {
+        for (const f of fs) {
           if (f.op !== 'range') continue;
           const t = tries.get(f);
           if (!t || !seg.meta.trie) {
@@ -307,7 +330,7 @@ export class SegmentsIndex<D extends Doc = Doc> implements SearchIndex<D> {
         }
         // cursor resume for doc order
         let jump = 0;
-        if (after && rank === 'doc' && exp.afterPos) {
+        if (after && rank === 'doc' && exp.afterPos && !collapse) {
           if (o < exp.afterPos.o) jump = seg.n;
           else if (o === exp.afterPos.o) jump = Math.floor(exp.afterPos.d) + 1;
         }
@@ -331,12 +354,12 @@ export class SegmentsIndex<D extends Doc = Doc> implements SearchIndex<D> {
     };
     // Cursor position from its stamp (stable across merges).
     if (after) exp.afterPos = await this.position(segs, after.st);
-    const opts = (mode: 'and' | 'or'): EngineOptions => ({
+    const opts = (mode: 'and' | 'or', fs: NormalizedFilters = filters): EngineOptions => ({
       mode,
       nTerms: parsed.include.length,
       k,
       rank,
-      needs: { ranges: filters.filter((f) => f.op === 'range') as never, near, sort, facets: facetFields },
+      needs: { ranges: fs.filter((f) => f.op === 'range') as never, near, sort, facets: facetFields },
       after:
         after && exp.afterPos && !boosted ? { o: exp.afterPos.o, d: exp.afterPos.d, s: after.s, v: after.v } : null,
       // The limits are totals, split across segments (each segment samples its own newest matches).
@@ -367,64 +390,80 @@ export class SegmentsIndex<D extends Doc = Doc> implements SearchIndex<D> {
     }
 
     // ---- totals & facets ----
-    const unfiltered = !text && !parsed.exclude.length && !filters.length && !near;
-    let total = 0;
-    let totalExact = true;
-    let facetsExact = true;
-    const facetMaps = facetFields.map(() => new Map<string, number>());
-    // Segments a rankWindow cut before they were counted are extrapolated from the density of the counted ones.
-    let cnt = 0;
-    let span = 0;
-    run.segs.forEach((r, si) => {
-      if (r.counted || r.complete) {
-        cnt += r.counted;
-        span += r.complete ? segs[si]!.n : r.spanEnd + 1;
-      }
-    });
-    run.segs.forEach((r, si) => {
-      const seg = segs[si]!;
-      let est: number;
-      if (!r.counted && !r.complete && span > 0) {
-        totalExact = false;
-        facetsExact = false;
-        est = Math.round((cnt / span) * (seg.n - seg.meta.deleted));
-      } else if (r.complete) est = r.counted;
-      else {
-        totalExact = false;
-        const live = seg.n - seg.meta.deleted;
-        est = Math.max(r.counted, Math.round((r.counted * live) / Math.max(1, r.spanEnd + 1)));
-      }
-      total += est;
-      const facetComplete = r.complete && r.facetCounted >= r.counted;
-      if (!facetComplete) facetsExact = false;
-      const factor = facetComplete || !r.facetCounted ? 1 : est / r.facetCounted;
-      r.facets.forEach((fm, fi) => {
-        for (const [v, c] of fm) facetMaps[fi]!.set(v, (facetMaps[fi]!.get(v) ?? 0) + c * factor);
-      });
-    });
-    let facets: Record<string, Record<string, number>> = {};
-    if (unfiltered) {
-      total = m.docs;
-      totalExact = true;
-      // Precomputed per-segment value counts (exact when complete and nothing was deleted).
-      facetsExact = true;
-      for (let fi = 0; fi < facetFields.length; fi++) {
-        const acc = new Map<string, number>();
-        for (const seg of segs) {
-          const k2 = seg.meta.facets.findIndex((x) => x.field === facetFields[fi]);
-          if (k2 < 0) continue;
-          const meta = seg.meta.facets[k2]!;
-          if (meta.top < meta.values || seg.meta.deleted) facetsExact = false;
-          for (const [v, c] of await seg.facetTop(k2)) acc.set(v, (acc.get(v) ?? 0) + c);
+    const summarize = async (r: typeof run, fields: string[], isUnfiltered: boolean) => {
+      let total = 0;
+      let totalExact = true;
+      let facetsExact = true;
+      const facetMaps = fields.map(() => new Map<string, number>());
+      // Segments a rankWindow cut before they were counted are extrapolated from the density of the counted ones.
+      let cnt = 0;
+      let span = 0;
+      r.segs.forEach((r, si) => {
+        if (r.counted || r.complete) {
+          cnt += r.counted;
+          span += r.complete ? segs[si]!.n : r.spanEnd + 1;
         }
-        facets[facetFields[fi]!] = topValues(acc, facetLimit);
-      }
-    } else {
-      facetFields.forEach((f, fi) => {
-        const rounded = [...facetMaps[fi]!].map(([v, c]): [string, number] => [v, Math.max(1, Math.round(c))]);
-        facets[f] = topValues(rounded, facetLimit);
       });
-      if (!facetsExact) facets = scaleFacets(facets, 1);
+      r.segs.forEach((r, si) => {
+        const seg = segs[si]!;
+        let est: number;
+        if (!r.counted && !r.complete && span > 0) {
+          totalExact = false;
+          facetsExact = false;
+          est = Math.round((cnt / span) * (seg.n - seg.meta.deleted));
+        } else if (r.complete) est = r.counted;
+        else {
+          totalExact = false;
+          const live = seg.n - seg.meta.deleted;
+          est = Math.max(r.counted, Math.round((r.counted * live) / Math.max(1, r.spanEnd + 1)));
+        }
+        total += est;
+        const facetComplete = r.complete && r.facetCounted >= r.counted;
+        if (!facetComplete) facetsExact = false;
+        const factor = facetComplete || !r.facetCounted ? 1 : est / r.facetCounted;
+        r.facets.forEach((fm, fi) => {
+          for (const [v, c] of fm) facetMaps[fi]!.set(v, (facetMaps[fi]!.get(v) ?? 0) + c * factor);
+        });
+      });
+      let facets: Record<string, Record<string, number>> = {};
+      if (isUnfiltered) {
+        total = m.docs;
+        totalExact = true;
+        // Precomputed per-segment value counts (exact when complete and nothing was deleted).
+        facetsExact = true;
+        for (let fi = 0; fi < fields.length; fi++) {
+          const acc = new Map<string, number>();
+          for (const seg of segs) {
+            const k2 = seg.meta.facets.findIndex((x) => x.field === fields[fi]);
+            if (k2 < 0) continue;
+            const meta = seg.meta.facets[k2]!;
+            if (meta.top < meta.values || seg.meta.deleted) facetsExact = false;
+            for (const [v, c] of await seg.facetTop(k2)) acc.set(v, (acc.get(v) ?? 0) + c);
+          }
+          facets[fields[fi]!] = topValues(acc, facetLimit);
+        }
+      } else {
+        fields.forEach((f, fi) => {
+          const rounded = [...facetMaps[fi]!].map(([v, c]): [string, number] => [v, Math.max(1, Math.round(c))]);
+          facets[f] = topValues(rounded, facetLimit);
+        });
+        if (!facetsExact) facets = scaleFacets(facets, 1);
+      }
+      return { total, totalExact, facets, facetsExact };
+    };
+    const unfiltered = !text && !parsed.exclude.length && !filters.length && !near;
+    const summary = await summarize(run, facetFields, unfiltered);
+    const facets = summary.facets;
+    let { total, totalExact, facetsExact } = summary;
+    // Disjunctive facets: counted under every filter but the one on their own field (one counting pass each).
+    for (const f of disjunctiveFields(req, facetFields, filters)) {
+      const fs = withoutField(filters, f);
+      const o2: EngineOptions = { ...opts(mode, fs), rank: text ? 'score' : 'doc', k: 1, after: null };
+      o2.needs = { ...o2.needs, sort: [], facets: [f] };
+      const r2 = await runEngine(plans(mode, fs), o2);
+      const d = await summarize(r2, [f], !text && !parsed.exclude.length && !fs.length && !near);
+      facets[f] = d.facets[f]!;
+      if (!d.facetsExact) facetsExact = false;
     }
 
     // ---- phrase verification ----
@@ -474,20 +513,61 @@ export class SegmentsIndex<D extends Doc = Doc> implements SearchIndex<D> {
       });
       rescored.sort((a, b) => b.s - a.s || a.o - b.o || a.d - b.d);
       top = rescored;
-      if (after && exp.afterPos) {
+      if (after && exp.afterPos && !collapse) {
         const ap = exp.afterPos;
         top = top.filter((e) => e.s < after.s || (e.s === after.s && (e.o > ap.o || (e.o === ap.o && e.d > ap.d))));
       }
     }
 
     // ---- page ----
-    const pages_ = Math.max(1, Math.ceil(total / limit));
-    let start = offset;
-    if (!after && start >= top.length && top.length) start = Math.max(0, (Math.min(askedPage, pages_) - 1) * limit);
-    if (!after && askedPage > pages_) start = (pages_ - 1) * limit;
-    if (start > top.length) start = Math.max(0, top.length - (top.length % limit || limit));
-    const slice = top.slice(start, start + limit);
-    const more = top.length > start + slice.length;
+    let slice: Entry[];
+    let more: boolean;
+    let start: number;
+    const groupOf = new Map<Entry, { value: string | null; count: number }>();
+    let collapseExact: boolean | undefined;
+    const matches = total;
+    if (collapse) {
+      // Groups in result order; the best hit of each group is its first candidate.
+      const exhausted = top.length < k && !run.segs.some((x) => !x.sortExact);
+      const values = await this.collapseValues(segs, top, collapse.field);
+      const groups: Array<{ e: Entry; value: string | null; count: number }> = [];
+      const byValue = new Map<string, { count: number }>();
+      for (const e of top) {
+        const value = values.get(e) ?? null;
+        const g = value === null ? undefined : byValue.get(value);
+        if (g) g.count++;
+        else {
+          const ng = { e, value, count: 1 };
+          groups.push(ng);
+          if (value !== null) byValue.set(value, ng);
+        }
+      }
+      if (after) {
+        const stamps0 = await this.stamps(
+          segs,
+          groups.map((x) => x.e),
+        );
+        const i = groups.findIndex((x) => stamps0.get(`${x.e.o}:${x.e.d}`) === after.st);
+        start = i >= 0 ? i + 1 : (after.g ?? 0);
+      } else if (exhausted) start = (Math.min(askedPage, Math.max(1, Math.ceil(groups.length / limit))) - 1) * limit;
+      else start = offset;
+      const shown = groups.slice(start, start + limit);
+      more = start + shown.length < groups.length || !exhausted;
+      if (!exhausted && !shown.length) more = false;
+      total = exhausted ? groups.length : Math.max(groups.length, start + shown.length + (more ? 1 : 0));
+      totalExact = exhausted && totalExact;
+      collapseExact = exhausted;
+      slice = shown.map((x) => x.e);
+      for (const x of shown) groupOf.set(x.e, { value: x.value, count: x.count });
+    } else {
+      const pages_ = Math.max(1, Math.ceil(total / limit));
+      start = offset;
+      if (!after && start >= top.length && top.length) start = Math.max(0, (Math.min(askedPage, pages_) - 1) * limit);
+      if (!after && askedPage > pages_) start = (pages_ - 1) * limit;
+      if (start > top.length) start = Math.max(0, top.length - (top.length % limit || limit));
+      slice = top.slice(start, start + limit);
+      more = top.length > start + slice.length;
+    }
     const [docs, stamps] = await Promise.all([this.loadDocs(segs, slice), this.stamps(segs, slice)]);
     const matcher = makeMatcher(exp.reached, exp.prefixes);
     const hits: SearchHit<D>[] = slice.map((e) => {
@@ -517,6 +597,8 @@ export class SegmentsIndex<D extends Doc = Doc> implements SearchIndex<D> {
         ...(mode === 'or' ? { f: 1 as const } : {}),
         ...(boosted ? { t: pinned, d: k } : {}),
       };
+      const grp = groupOf.get(e);
+      if (grp) hit.group = grp;
       if (req.hitCursors) hit.cursor = encodeCursor(key, state);
       Object.assign(hit, annotate(doc, s.textFields, s.analyzer, matcher, req));
       return hit;
@@ -528,9 +610,13 @@ export class SegmentsIndex<D extends Doc = Doc> implements SearchIndex<D> {
       st: stamps.get(`${last.o}:${last.d}`)!,
       ...(mode === 'or' ? { f: 1 as const } : {}),
       ...(boosted ? { t: pinned, d: k } : {}),
+      ...(collapse ? { g: start + slice.length } : {}),
     };
-    if (!totalExact && total < start + slice.length + (more ? 1 : 0)) total = start + slice.length + (more ? 1 : 0);
-    if (totalExact && top.length <= k && !more) total = Math.max(total, start + slice.length);
+    if (collapse) {
+      // totals count groups (set above)
+    } else if (!totalExact && total < start + slice.length + (more ? 1 : 0))
+      total = start + slice.length + (more ? 1 : 0);
+    if (!collapse && totalExact && top.length <= k && !more) total = Math.max(total, start + slice.length);
     const res: SearchResponse<D> = {
       hits,
       facets,
@@ -543,7 +629,9 @@ export class SegmentsIndex<D extends Doc = Doc> implements SearchIndex<D> {
       cursor: more && lastState ? encodeCursor(key, lastState) : null,
       took: ms(now() - t0),
       version: String(m.generation),
+      ...(collapse ? { collapseExact } : {}),
       meta: {
+        ...(collapse ? { matches } : {}),
         gets: pages.stats.gets,
         bytesRead: pages.stats.bytes,
         cacheHits: pages.stats.cacheHits + pages.stats.sharedHits,
@@ -579,6 +667,55 @@ export class SegmentsIndex<D extends Doc = Doc> implements SearchIndex<D> {
       [...by].map(async ([o, is]) => {
         const seg = segs[o]!;
         for (const [i, d] of await seg.docs(is)) out.set(`${o}:${seg.iOf(i)}`, d);
+      }),
+    );
+    return out;
+  }
+
+  /** The value each entry collapses on: from the facet column when the field is a facet, else the stored document. */
+  private async collapseValues(
+    segs: SegmentReader[],
+    es: readonly Entry[],
+    field: string,
+  ): Promise<Map<Entry, string | null>> {
+    const out = new Map<Entry, string | null>();
+    const by = new Map<number, Entry[]>();
+    for (const e of es) {
+      let l = by.get(e.o);
+      if (!l) by.set(e.o, (l = []));
+      l.push(e);
+    }
+    await Promise.all(
+      [...by].map(async ([o, list]) => {
+        const seg = segs[o]!;
+        const k = seg.meta.facets.findIndex((x) => x.field === field);
+        if (k < 0) {
+          const docs = await seg.docs(list.map((e) => seg.iOf(e.d)));
+          for (const e of list) out.set(e, collapseValue(docs.get(seg.iOf(e.d)) ?? {}, field));
+          return;
+        }
+        const is = list.map((e) => seg.iOf(e.d)).sort((a, b) => a - b);
+        const rows = await seg.rows(is, [field]);
+        const multi = await seg.multiOrds(
+          k,
+          list.flatMap((e) => {
+            const v = rows.facet(seg.iOf(e.d), field);
+            return v !== null && typeof v === 'object' ? [v.multi] : [];
+          }),
+        );
+        const ords = new Map<Entry, number | null>();
+        for (const e of list) {
+          const v = rows.facet(seg.iOf(e.d), field);
+          ords.set(e, v === null ? null : typeof v === 'number' ? v : (multi.get(v.multi)?.[0] ?? null));
+        }
+        const names = await seg.values(
+          `fv.${k}`,
+          [...ords.values()].filter((x): x is number => x !== null),
+        );
+        for (const e of list) {
+          const ord = ords.get(e);
+          out.set(e, ord === null || ord === undefined ? null : (names.get(ord) ?? null));
+        }
       }),
     );
     return out;
@@ -703,19 +840,37 @@ export class SegmentsIndex<D extends Doc = Doc> implements SearchIndex<D> {
         }
         const budget = fuzzy && !qt.phrase ? typoBudget(t.length) : 0;
         if (budget && !df.get(t) && !completions) {
+          // Candidates with the typed first letter; for words of ≥ 5 letters also the groups a first-letter typo
+          // lands in (substitution / swap / insertion / deletion of the first letter).
+          const cross = t.length >= FIRST_LETTER_MIN_LENGTH;
+          const keys: Array<[string, boolean]> = [[t[0]!, false]];
+          if (cross) keys.push([t[1]!, false], [t[1]!, true], [t[0]!, true]);
           const agg = new Map<string, number>();
           await Promise.all(
             segs.map(async (seg) => {
-              for (let len = t.length - budget; len <= t.length + budget; len++)
-                for (const [x, d] of await seg.typoGroup(t[0]!, len)) agg.set(x, (agg.get(x) ?? 0) + d);
+              const seen = new Set<string>();
+              for (const [letter, second] of keys)
+                for (let len = t.length - budget; len <= t.length + budget; len++)
+                  for (const [x, d] of await seg.typoGroup(letter, len, second)) {
+                    if (seen.has(x)) continue;
+                    seen.add(x);
+                    agg.set(x, (agg.get(x) ?? 0) + d);
+                  }
             }),
           );
-          const cands: Array<{ term: string; edits: number; df: number }> = [];
+          const found: Array<{ term: string; edits: number; df: number; same: boolean }> = [];
           for (const [x, d] of agg) {
-            const best = bestCorrection(t, [{ term: x, df: d }]);
-            if (best) cands.push(best);
+            if (x === t) continue;
+            const e = boundedDistance(t, x, budget);
+            if (e <= budget) found.push({ term: x, edits: e, df: d, same: x[0] === t[0] });
           }
-          cands.sort((a, b) => a.edits - b.edits || b.df - a.df || (a.term < b.term ? -1 : 1));
+          // A different first letter only when strictly closer than every same-first-letter candidate.
+          let sameBest = Infinity;
+          for (const c of found) if (c.same && c.edits < sameBest) sameBest = c.edits;
+          const cands = found.filter((c) => c.same || (cross && c.edits < sameBest));
+          cands.sort(
+            (a, b) => a.edits - b.edits || Number(b.same) - Number(a.same) || b.df - a.df || (a.term < b.term ? -1 : 1),
+          );
           const chosen = cands.slice(0, MAX_TYPO_CANDIDATES);
           await lookup(chosen.map((c) => c.term));
           for (const c of chosen) if (df.get(c.term)) put(c.term, typoWeight(c.edits));
@@ -880,6 +1035,33 @@ export class SegmentsIndex<D extends Doc = Doc> implements SearchIndex<D> {
       if (await this.commit(next, etag)) return next;
     }
     throw new SearchError('backend_error', 'attach: too many concurrent writers (manifest conflicts)');
+  }
+
+  /**
+   * One page of live stored documents in stamp order (oldest first) from stamp `from` on (0 = the start), for
+   * resumable scans (exports, backfills). `next` is the `from` of the next page, or null at the end.
+   */
+  async exportPage(from: number, limit: number): Promise<{ docs: D[]; next: number | null }> {
+    const after = from - 1;
+    const m = await this.manifest();
+    const { segs } = this.reader(m);
+    const docs: D[] = [];
+    let next: number | null = null;
+    for (const seg of [...segs].reverse()) {
+      if (seg.meta.stampMax <= after) continue;
+      const gone = new Set((await seg.allDeletes()).map((l) => seg.n - 1 - l));
+      let i = after < seg.meta.stampMin ? 0 : (await seg.indexAtOrBefore(after)) + 1;
+      while (i < seg.n && docs.length < limit) {
+        const is: number[] = [];
+        for (; i < seg.n && is.length < Math.min(256, limit - docs.length); i++) if (!gone.has(i)) is.push(i);
+        if (!is.length) continue;
+        const got = await seg.docs(is);
+        for (const x of is) docs.push(got.get(x) as D);
+        next = (await seg.stamp(is[is.length - 1]!)) + 1;
+      }
+      if (docs.length >= limit) return { docs, next };
+    }
+    return { docs, next: null };
   }
 
   // ---- maintenance --------------------------------------------------------------------------------------------

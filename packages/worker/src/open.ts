@@ -331,12 +331,17 @@ function openSegments(env: SearchWorkerEnv, name: string, config: SegmentsIndexC
       return { ...compacted, gc: await index.gc() };
     },
     async *exportPages() {
-      let cursor: string | undefined;
-      do {
-        const r = await index.search({ limit: 1000, cursor });
-        yield { shard: 0, docs: r.hits.map((h) => h.doc!).filter(Boolean) };
-        cursor = r.cursor ?? undefined;
-      } while (cursor);
+      let from = 0;
+      for (;;) {
+        const page = await index.exportPage(from, 1000);
+        if (page.docs.length) yield { shard: 0, docs: page.docs };
+        if (page.next === null) return;
+        from = page.next;
+      }
+    },
+    async exportPage(shard, after, limit) {
+      // positions are stamps: `after` is the first stamp of the page
+      return shard === 0 ? index.exportPage(after, limit) : { docs: [], next: null };
     },
   };
 }
