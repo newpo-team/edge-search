@@ -9,7 +9,9 @@
       "@edge-search/sqlite": ["./packages/backend-sqlite/src/index.ts"],
       "@edge-search/sqlite/node": ["./packages/backend-sqlite/src/node.ts"],
       "@edge-search/sharded": ["./packages/backend-sharded/src/index.ts"],
-      "@edge-search/hybrid": ["./packages/hybrid/src/index.ts"]
+      "@edge-search/hybrid": ["./packages/hybrid/src/index.ts"],
+      "@edge-search/segments": ["./packages/backend-segments/src/index.ts"],
+      "@edge-search/segments/node": ["./packages/backend-segments/node/index.ts"]
     },
     "allowImportingTsExtensions": true
   },
@@ -19,6 +21,7 @@
     "packages/backend-sqlite",
     "packages/backend-sharded",
     "packages/hybrid",
+    "packages/backend-segments",
     "bench",
     "vitest.config.ts"
   ],

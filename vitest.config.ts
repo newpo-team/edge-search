@@ -13,6 +13,8 @@ export default defineConfig({
       '@edge-search/sqlite': src('./packages/backend-sqlite/src/index.ts'),
       '@edge-search/sharded': src('./packages/backend-sharded/src/index.ts'),
       '@edge-search/hybrid': src('./packages/hybrid/src/index.ts'),
+      '@edge-search/segments/node': src('./packages/backend-segments/node/index.ts'),
+      '@edge-search/segments': src('./packages/backend-segments/src/index.ts'),
     },
   },
   test: {
