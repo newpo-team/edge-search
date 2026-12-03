@@ -64,14 +64,14 @@ different shards proceed in parallel.
 
 ## Knobs
 
-| Option (sqlite)   | Default | Raise it                                                              | Lower it                                                      |
-| ----------------- | ------- | --------------------------------------------------------------------- | ------------------------------------------------------------- |
-| `window`          | 1000    | exact counts/facets for more queries                                  | fewer rows read per query (≈ window × (3 + facets))           |
-| `sortScanLimit`   | 20000   | exact sorting of broader queries (rows read ≈ 4 × matches, per shard) | cheaper sorted queries (window-sorted beyond)                 |
-| `rankWindow`      | off     | —                                                                     | bound latency on big shards: rank broad queries among the most recent N docs (refresh with `refreshStats()`) |
-| `prefixIndex`     | `[3]`   | `[2, 3]`: faster 2-letter prefixes (+17% size)                        | `false`: smallest index                                       |
-| `minPrefixLength` | 3       | fewer, cheaper completions                                            | 2-letter typeahead (slow on big shards without `[2]`)         |
-| `indexSortable`   | true    | —                                                                     | `false` / a list: −1 row written per doc per field            |
+| Option (sqlite)   | Default | Raise it                                                                                                          | Lower it                                                                                                     |
+| ----------------- | ------- | ----------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `window`          | 1000    | exact counts/facets for more queries                                                                              | fewer rows read per query (≈ window × (3 + facets))                                                          |
+| `sortScanLimit`   | 20000   | exact sorting of broader queries (rows read ≈ 1–1.5 × matches with an index on the first sort key, ≈ 4 × without) | cheaper sorted queries (window-sorted beyond)                                                                |
+| `rankWindow`      | off     | —                                                                                                                 | bound latency on big shards: rank broad queries among the most recent N docs (refresh with `refreshStats()`) |
+| `prefixIndex`     | `[3]`   | `[2, 3]`: faster 2-letter prefixes (+17% size)                                                                    | `false`: smallest index                                                                                      |
+| `minPrefixLength` | 3       | fewer, cheaper completions                                                                                        | 2-letter typeahead (slow on big shards without `[2]`)                                                        |
+| `indexSortable`   | true    | —                                                                                                                 | `false` / a list: −1 row written per doc per field                                                           |
 
 Request-level: send `prefix: false` for submitted searches (completion of the last word roughly doubles the
 ranking cost); request facets only when the UI shows them (each facet adds ≈ 1 row per window match).
