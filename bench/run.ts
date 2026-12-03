@@ -17,7 +17,8 @@ const base = arg('base', 'http://127.0.0.1:8787')!;
 const layout = arg('layout', '1')!;
 const extra =
   (arg('rankWindow') ? `&rankWindow=${arg('rankWindow')}` : '') +
-  (arg('opts') ? `&opts=${encodeURIComponent(arg('opts')!)}` : '');
+  (arg('opts') ? `&opts=${encodeURIComponent(arg('opts')!)}` : '') +
+  (has('geo') ? '&geo=1' : '');
 const key = arg('key', process.env.BENCH_KEY);
 const headers: Record<string, string> = {
   'content-type': 'application/json',
