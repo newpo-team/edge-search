@@ -746,7 +746,13 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
     // otherwise keep the window's order (approximate: the most recent matches, sorted).
     let sortExact = true;
     if (out.needsBroadSort) {
-      if (out.total <= this.opts.sortScanLimit) {
+      // Cheapest first: walk the first sort key's index (stops once the page is provably complete), else sort every
+      // match, else (too many matches) keep the window's order.
+      const walk =
+        out.total <= this.opts.sortScanLimit && !ctx.collapse ? this.walkSortPlan(ctx, exp, out.total, out.docs) : null;
+      const walked = walk ? walk.read(await run(walk.statements)) : null;
+      if (walked) out = { ...out, ...walked };
+      else if (out.total <= this.opts.sortScanLimit) {
         const broad = this.broadSortPlan(ctx, exp);
         out = { ...out, ...broad.read(await run(broad.statements)) };
       } else sortExact = false;
@@ -1334,6 +1340,7 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
         facets: ordered,
         facetsExact,
         version: String(meta.get('version') ?? '0'),
+        docs: this.lastDocs,
         needsBroadSort: kind === 'sort' && !!m && !complete,
         rankWindowed: rankWindowed && !complete,
         // narrow, but some matches lie below the floor: rank all of them (≤ W, cheap) instead
@@ -1341,6 +1348,89 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
       };
     };
     return { statements: stmts, read };
+  }
+
+  /**
+   * Exact sort for broad queries by walking the first sort key's B-tree index in order (from the cursor's value on, so
+   * cursor pages don't re-read earlier pages), keeping the entries whose rowid is among the FTS5 matches, until the
+   * page is full: rows read ≈ matches (the FTS5 rowid list, built once) + walked index entries + the page's documents,
+   * instead of ≈ 3–4 × matches for sorting every match. At most `cap` entries are walked (≈ 3 × the entries expected
+   * to hold a page at the query's estimated match density). The same statement counts the index entries up to the
+   * page's last first-key value: when that count is within `cap`, every entry that could sort before the page end was
+   * examined (ties included) and the page is exact. Otherwise — a short page, matches with a NULL key, a too-low
+   * estimate — `read` returns null and the caller sorts every match. Null (not applicable) when the first key has no
+   * index or is `_distance`, or when the walk can't beat a full sort.
+   * (Probing FTS5 per walked rowid instead of checking membership in the match list re-reads the terms' doclists each
+   * time and measured 100× slower.)
+   */
+  private walkSortPlan(
+    ctx: QueryCtx,
+    exp: Expansion,
+    total: number,
+    docs: number,
+  ): { statements: SqlStatement[]; read: (r: SqlResult[]) => Partial<PlanResult> | null } | null {
+    const l = this.layout;
+    const first = ctx.sort[0]!;
+    if (first.field === DISTANCE || !l.indexed.has(first.field)) return null;
+    const take = ctx.limit + 1;
+    const skip = ctx.after ? 0 : ctx.offset;
+    const cap = Math.ceil((3 * (take + skip) * Math.max(docs, total)) / Math.max(1, total)) + 64;
+    if (cap > 2 * total) return null; // a full sort reads ≈ 3 rows per match: cheaper for sparse matches
+    const v0 = ctx.after?.v?.[0];
+    if (ctx.after && (v0 === null || v0 === undefined)) return null; // resuming inside the NULL run
+    const col = `d.${l.sortCols.get(first.field)!}`;
+    const desc = first.dir === 'desc';
+    const index = `${l.docs} d INDEXED BY ${l.docs}_${l.sortCols.get(first.field)!}`;
+    const start = ctx.after ? ` AND ${col} ${desc ? '<=' : '>='} ?` : '';
+    const p: unknown[] = [];
+    if (ctx.after) p.push(v0);
+    p.push(cap, this.matchExpr(ctx, exp)!);
+    const rs = this.rangeSql(ctx, 'd', p);
+    const cur = ctx.after ? this.sortCursorSql(ctx, ctx.sort, ctx.after, p) : '';
+    p.push(take, skip);
+    if (ctx.after) p.push(v0);
+    p.push(cap + 1);
+    const rest = ctx.sort.slice(1);
+    const sel = rest.map((k, i) => `, ${this.sortExpr(ctx, k.field)} AS s${i + 1}`).join('');
+    const order = (a: string, first0: string) =>
+      [
+        `${first0} ${desc ? 'DESC' : 'ASC'}`,
+        ...rest.map((k, i) => {
+          const c = a ? `${a}.s${i + 1}` : this.sortExpr(ctx, k.field);
+          return k.dir === 'desc' ? `${c} DESC` : `${c} IS NULL, ${c}`;
+        }),
+        `${a || 'w'}.rid`,
+      ].join(', ');
+    const where = [`w.rid IN (SELECT rowid FROM ${l.fts} WHERE ${l.fts} MATCH ?)`, rs, cur]
+      .filter(Boolean)
+      .join(' AND ');
+    // CROSS JOIN keeps the walk as the outer loop, so the ORDER BY … LIMIT stops early (partial sort on the first key).
+    const sql =
+      `WITH h AS (SELECT w.rid AS rid, w.s AS s0${sel} FROM (SELECT d.rid AS rid, ${col} AS s FROM ${index} ` +
+      `WHERE ${col} IS NOT NULL${start} ORDER BY ${col} ${desc ? 'DESC' : 'ASC'} LIMIT ?) w ` +
+      `CROSS JOIN ${l.docs} d ON d.rid = w.rid WHERE ${where} ORDER BY ${order('', 'w.s')} LIMIT ? OFFSET ?) ` +
+      `SELECT * FROM (SELECT 'h' AS k, h.rid AS rid, d.id AS id, d.body AS body, h.s0 AS s0${rest.map((_, i) => `, h.s${i + 1} AS s${i + 1}`).join('')} ` +
+      `FROM h JOIN ${l.docs} d ON d.rid = h.rid ORDER BY ${order('h', 'h.s0')}) ` +
+      `UNION ALL SELECT 'w', (SELECT count(*) FROM (SELECT 1 FROM ${index} WHERE ${col} IS NOT NULL${start} ` +
+      `AND ${col} ${desc ? '>=' : '<='} (SELECT ${desc ? 'min' : 'max'}(s0) FROM h) LIMIT ?)), NULL, NULL, NULL${rest.map(() => ', NULL').join('')}`;
+    return {
+      statements: [{ sql, params: p }],
+      read: (res) => {
+        const rows = res[0]!.rows;
+        const hitRows = rows.filter((x) => x.k === 'h');
+        const upTo = Number(rows.find((x) => x.k === 'w')?.rid ?? Infinity);
+        // full page, and every index entry up to the page's last first-key value was within the walk
+        if (hitRows.length < take || !(upTo <= cap)) return null;
+        return {
+          hasMore: true,
+          rows: hitRows.slice(0, ctx.limit).map((x) => {
+            const sv = ctx.sort.map((_, i) => (x[`s${i}`] ?? null) as number | string | null);
+            return { id: String(x.id), body: x.body, score: 0, sort: sv, cursor: { r: Number(x.rid), v: sv } };
+          }),
+          needsBroadSort: false,
+        };
+      },
+    };
   }
 
   /**
@@ -1597,6 +1687,8 @@ interface PlanResult {
   facets: Record<string, Record<string, number>>;
   facetsExact: boolean;
   version: string;
+  /** Documents in the index (meta). */
+  docs: number;
   needsBroadSort: boolean;
   /** A broad relevance query ranked within `rankWindow` only. */
   rankWindowed?: boolean;

@@ -12,6 +12,15 @@ All packages share one version.
   counts from the second search on (the window was skipped, but the precomputed counts were only read for indexes
   larger than the window). Small indexes now keep counting in the window; whenever the window is skipped the
   precomputed counts are used.
+- sqlite: `rankWindow` counted rowids, not documents. After deletes left gaps in the rowids, the window
+  (`max(rid) − N`) held far fewer than N documents, so many documents could never be returned by relevance-ranked
+  queries while `total` still counted them (measured on a production job-board shard: 29% of documents). The boundary
+  is now the rowid of the N-th most recent document, stored by the new `refreshRankWindow()` (also run by
+  `refreshStats()`) and estimated from the rowid density until then. The window now applies only to broad queries
+  (more matches than `window`); narrow queries are ranked in full, and a broad query whose window can't fill the page
+  is re-ranked without it. Responses ranked within the window carry `meta.rankWindowed: true`.
+- sqlite: a sort cursor whose key value is NULL before the last sort key bound one parameter too many ("column index
+  out of range" on the next page).
 
 ### Added
 
@@ -66,6 +75,11 @@ All packages share one version.
 - Worker: the routes behind the admin keys are now two operations (`write`: documents, delete, ingest, vectors,
   backfill; `admin`: stats, maintenance, export, snapshot, vector status); legacy admin keys hold both, so nothing
   changes for them.
+- sqlite: exact sorts of broad queries (more matches than `window`, up to `sortScanLimit`) walk the first sort key's
+  B-tree index and stop once the page is provably complete, instead of sorting every match. Rows read drop from
+  ≈ 3–4 to ≈ 1–1.5 per match, and cursor pages resume the walk at the cursor's value. Local 700k-document shard:
+  a 8k-match filter sorted by date 37.5k → 17.5k rows, 44 → 13 ms; five cursor pages 187k → 95k rows. Falls back to
+  the full sort when the first key has no index, matches are sparse, or the page ends in NULL keys.
 - **Streaming I/O everywhere in Workers** (128 MB isolates): no path reads or writes a whole object or body into
   memory any more. See the [memory budget](docs/architecture.md#memory-budget).
   - Memory snapshots use **format v3**, gzipped NDJSON streamed both ways (header, one line per document, posting
@@ -82,16 +96,6 @@ All packages share one version.
 ## [0.2.0] - 2026-12-03
 
 ### Fixed
-
-- sqlite: `rankWindow` counted rowids, not documents. After deletes left gaps in the rowids, the window
-  (`max(rid) − N`) held far fewer than N documents, so many documents could never be returned by relevance-ranked
-  queries while `total` still counted them (measured on a production job-board shard: 29% of documents). The boundary
-  is now the rowid of the N-th most recent document, stored by the new `refreshRankWindow()` (also run by
-  `refreshStats()`) and estimated from the rowid density until then. The window now applies only to broad queries
-  (more matches than `window`); narrow queries are ranked in full, and a broad query whose window can't fill the page
-  is re-ranked without it. Responses ranked within the window carry `meta.rankWindowed: true`.
-- sqlite: a sort cursor whose key value is NULL before the last sort key bound one parameter too many ("column index
-  out of range" on the next page).
 
 - Cursor paging of boosted queries repeated (or skipped) hits across pages when the recency origin defaulted to
   "now": each page recomputed "now", so boosted scores drifted in their last digits and the cursor comparison let the
