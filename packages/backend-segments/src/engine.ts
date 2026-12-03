@@ -244,6 +244,12 @@ async function runSegment(
     res.complete = true;
     return res;
   }
+  // Skip data of every term in one parallel round trip.
+  await Promise.all(
+    [...p.required, ...p.optional, ...p.exclude, ...p.phraseNot.map((g) => ({ parts: g }))].flatMap((c) =>
+      c.parts.map((t) => t.init()),
+    ),
+  );
   const scoring = [...p.required.filter((c) => c.scoring), ...p.optional];
   // Lead: the cheapest required clause, or (OR mode) the union of all optional clauses if cheaper.
   const cost = (c: Clause) => c.parts.reduce((a, t) => a + t.df, 0);

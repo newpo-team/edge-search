@@ -413,8 +413,14 @@ export class TermCursor {
     return fb * (1 + 1e-9);
   }
 
-  private async init(): Promise<void> {
-    if (this.l0 || this.single) return;
+  private initP: Promise<void> | null = null;
+
+  /** Reads the skip data (and prefetches the first data pages) — one round trip, shared by concurrent callers. */
+  init(): Promise<void> {
+    return (this.initP ??= this.load());
+  }
+
+  private async load(): Promise<void> {
     if (this.nBlocks === 1) {
       const b = await this.seg.pages.read(this.key, this.e.off, this.e.off + this.e.len);
       this.single = decodeBlock(b, this.df, -1, this.fieldMul);
@@ -422,7 +428,17 @@ export class TermCursor {
       return;
     }
     const nSuper = Math.ceil(this.nBlocks / SUPER);
-    const b = await this.seg.pages.read(this.key, this.e.off, this.e.off + nSuper * this.es);
+    const pages = this.seg.pages;
+    if (this.e.len <= pages.budget / 16) await pages.prefetch(this.key, this.e.off, this.e.off + this.e.len);
+    else {
+      // L0 + the first L1 group, and the first data pages, in parallel.
+      const dataBase = this.e.off + nSuper * this.es + this.nBlocks * this.es;
+      await Promise.all([
+        pages.prefetch(this.key, this.e.off, this.e.off + (nSuper + Math.min(SUPER, this.nBlocks)) * this.es),
+        pages.prefetch(this.key, dataBase, Math.min(this.e.off + this.e.len, dataBase + pages.pageSize)),
+      ]);
+    }
+    const b = await pages.read(this.key, this.e.off, this.e.off + nSuper * this.es);
     this.l0 = [];
     for (let s = 0; s < nSuper; s++) this.l0.push(readEntry(b, s * this.es, this.nf));
     this.seg.pages.track(nSuper * (32 + this.nf));

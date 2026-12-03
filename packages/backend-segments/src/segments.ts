@@ -433,8 +433,7 @@ export class SegmentsIndex<D extends Doc = Doc> implements SearchIndex<D> {
     if (start > top.length) start = Math.max(0, top.length - (top.length % limit || limit));
     const slice = top.slice(start, start + limit);
     const more = top.length > start + slice.length;
-    const docs = await this.loadDocs(segs, slice);
-    const stamps = await this.stamps(segs, slice);
+    const [docs, stamps] = await Promise.all([this.loadDocs(segs, slice), this.stamps(segs, slice)]);
     const matcher = makeMatcher(exp.reached, exp.prefixes);
     const hits: SearchHit<D>[] = slice.map((e) => {
       const doc = docs.get(`${e.o}:${e.d}`) as D | undefined;
@@ -590,6 +589,7 @@ export class SegmentsIndex<D extends Doc = Doc> implements SearchIndex<D> {
       }
     };
     // Exact query terms, synonyms, exclusions and keyword filter terms are looked up up front.
+    await Promise.all(segs.map((seg) => seg.dict.warm(seg.meta.dict.interior)));
     const firstWave: string[] = [...extra];
     for (const qt of [...p.include, ...p.exclude])
       for (const t of qt.terms) firstWave.push(t, ...s.analyzer.synonyms(t));

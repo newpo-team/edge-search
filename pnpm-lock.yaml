@@ -53,6 +53,9 @@ importers:
       '@edge-search/memory':
         specifier: workspace:^
         version: link:../packages/backend-memory
+      '@edge-search/segments':
+        specifier: workspace:^
+        version: link:../packages/backend-segments
       '@edge-search/sharded':
         specifier: workspace:^
         version: link:../packages/backend-sharded

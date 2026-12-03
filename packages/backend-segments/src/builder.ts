@@ -525,7 +525,7 @@ export class SegmentBuilder {
       avgLen,
       weights,
       sizes,
-      dict: { root: d.root, levels: d.levels, terms: d.terms },
+      dict: { root: d.root, levels: d.levels, terms: d.terms, interior: d.interior },
       rows: { stride: this.stride, fields: this.rowFields },
       zones: this.zoneFields,
       facets: this.facetFields.map((f, k) => ({
