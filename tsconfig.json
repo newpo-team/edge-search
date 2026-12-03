@@ -8,7 +8,8 @@
       "@edge-search/memory": ["./packages/backend-memory/src/index.ts"],
       "@edge-search/sqlite": ["./packages/backend-sqlite/src/index.ts"],
       "@edge-search/sqlite/node": ["./packages/backend-sqlite/src/node.ts"],
-      "@edge-search/sharded": ["./packages/backend-sharded/src/index.ts"]
+      "@edge-search/sharded": ["./packages/backend-sharded/src/index.ts"],
+      "@edge-search/hybrid": ["./packages/hybrid/src/index.ts"]
     },
     "allowImportingTsExtensions": true
   },
@@ -17,6 +18,7 @@
     "packages/backend-memory",
     "packages/backend-sqlite",
     "packages/backend-sharded",
+    "packages/hybrid",
     "bench",
     "vitest.config.ts"
   ],
