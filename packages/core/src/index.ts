@@ -44,8 +44,11 @@ export { decodeCursor, encodeCursor, queryKey } from './cursor.js';
 export { annotate, escapeHtml, highlight, makeMatcher, termMatches, type TermMatcher } from './highlight.js';
 export { compareMerged, mergeSorted, reciprocalRankFusion, type SourcedHit } from './merge.js';
 export {
+  checkCollapse,
   checkFacets,
+  collapseValue,
   disjunctiveFields,
+  MAX_COLLAPSE_DEPTH,
   withoutField,
   DISTANCE,
   checkSort,

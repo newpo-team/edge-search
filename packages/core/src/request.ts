@@ -6,6 +6,7 @@
 import { SearchError } from './errors.js';
 import type { ResolvedSchema } from './schema.js';
 import type { NormalizedFilter } from './filters.js';
+import { valuesOf } from './text.js';
 import type { SearchRequest, SortKey } from './types.js';
 
 export const DEFAULT_LIMIT = 20;
@@ -73,6 +74,30 @@ export function disjunctiveFields(
 /** Filters without the conditions on `field` (the filters a disjunctive facet on that field is counted under). */
 export const withoutField = (filters: readonly NormalizedFilter[], field: string): NormalizedFilter[] =>
   filters.filter((f) => f.field !== field);
+
+/** Largest `collapse.depth`. */
+export const MAX_COLLAPSE_DEPTH = 5000;
+
+/** Validates `collapse`: a filterable or facet field the stored document keeps. Returns null without collapse. */
+export function checkCollapse(schema: ResolvedSchema, req: SearchRequest): { field: string; depth?: number } | null {
+  const c = req.collapse;
+  if (c === undefined || c === null) return null;
+  if (typeof c !== 'object' || typeof c.field !== 'string')
+    throw new SearchError('invalid_request', 'collapse needs a field');
+  const f = c.field;
+  if (!schema.filterable.has(f) && !schema.facets.has(f))
+    throw new SearchError('not_filterable', `collapse field ${f} must be filterable or a facet`);
+  if (schema.stored && !schema.stored.includes(f) && !schema.facets.has(f))
+    throw new SearchError('invalid_request', `collapse field ${f} must be stored`);
+  if (c.depth !== undefined && !(Number.isInteger(c.depth) && c.depth >= 1 && c.depth <= MAX_COLLAPSE_DEPTH))
+    throw new SearchError('invalid_request', `collapse.depth must be an integer 1…${MAX_COLLAPSE_DEPTH}`);
+  return { field: f, ...(c.depth !== undefined ? { depth: c.depth } : {}) };
+}
+
+/** The value a document collapses on: the field's first keyword value, or null (not collapsed). */
+export function collapseValue(doc: Record<string, unknown>, field: string): string | null {
+  return valuesOf(doc[field])[0] ?? null;
+}
 
 /** Monotonic-ish milliseconds. */
 export const now = (): number => (typeof performance !== 'undefined' ? performance.now() : Date.now());

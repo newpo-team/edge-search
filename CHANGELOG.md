@@ -62,6 +62,12 @@ All packages share one version.
 
 ### Added
 
+- Result grouping: `collapse: { field, depth? }` returns the best hit per value of a keyword field with
+  `hit.group = { value, count }`; `total` and cursors count groups, `meta.matches` counts documents. Exact in memory;
+  sqlite groups the first `depth` matches in result order in the same round trip (+360–815 rows read on D1 at 50k
+  documents) and says so with `collapseExact: false` when the matches did not fit; sharded merges groups across
+  shards (counts summed). Worker GET: `collapse=field&collapseDepth=n`. Contract tests on every backend.
+
 - Typos in the first letter (`xoftware`, `oftware`, `osftware` → software) for words of ≥ 5 letters, when no
   same-first-letter correction exists. Memory: one more vocabulary scan with a two-letter test; sqlite: a second
   candidate key on the vocabulary table (`lead2`, indexed `(lead2, len, df)`), read in one extra round trip only for

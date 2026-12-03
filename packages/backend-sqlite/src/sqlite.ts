@@ -19,6 +19,8 @@ import {
   annotate,
   bestCorrection,
   FIRST_LETTER_MIN_LENGTH,
+  MAX_COLLAPSE_DEPTH,
+  checkCollapse,
   checkFacets,
   disjunctiveFields,
   withoutField,
@@ -156,6 +158,8 @@ type CursorState = {
   /** Boosted queries: the pinned time recency was computed at, and the re-scoring window size. */
   t?: number;
   d?: number;
+  /** Collapse: groups returned so far (`r` is the rowid of the last group's best hit). */
+  g?: number;
 };
 
 interface Expansion {
@@ -631,10 +635,16 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
     const near = checkNear(s, req.near);
     const sort = checkSort(s, req.sort, near);
     const facetFields = checkFacets(s, req.facets);
+    const collapse = checkCollapse(s, req);
     const { limit, page, offset } = paging(req);
     const parsed = parseQuery(req.q, s.analyzer, { prefix: req.prefix });
     const key = queryKey(req);
     const after = req.cursor ? decodeCursor<CursorState>(key, req.cursor) : null;
+    // Collapse: candidates (the first `depth` matches in result order) are grouped in JS; enough for the groups up to
+    // the end of the page in most result sets (one deeper retry otherwise).
+    let depth = collapse
+      ? (collapse.depth ?? Math.min(MAX_COLLAPSE_DEPTH, Math.max(200, 5 * ((after?.g ?? offset) + limit + 1))))
+      : 0;
     // Recency boosts default to "now": pin it (and the re-scoring window) for the whole cursor walk.
     const pinned = after?.t ?? Date.now();
     const ranking = resolveRanking(s, req, pinned);
@@ -665,7 +675,9 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
       near,
       ranking: ranking && parsed.include.length && !sort.length ? ranking : null,
       disjunctive: disjunctiveFields(req, facetFields, filters),
+      collapse: collapse ? { field: collapse.field } : null,
     };
+    if (collapse) Object.assign(ctx, { limit: depth, offset: 0, after: null });
 
     let plan = this.plan(ctx, exp);
     let res = await run([...(checks.length ? [this.vocabStatement(checks)] : []), ...plan.statements]);
@@ -699,8 +711,33 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
       } else sortExact = false;
     }
 
+    let grouped: Grouped | null = null;
+    if (collapse) {
+      grouped = groupRows(out.rows, !out.hasMore && sortExact, after, offset, page, limit);
+      // Too few groups among the candidates for this page: one retry with a deeper window.
+      if (!grouped.exhausted && grouped.page.length < limit && !collapse.depth && depth < MAX_COLLAPSE_DEPTH) {
+        depth = Math.min(MAX_COLLAPSE_DEPTH, depth * 5);
+        ctx.limit = depth;
+        plan = this.plan(ctx, exp);
+        out = plan.read(await run(plan.statements));
+        if (out.needsBroadSort && out.total <= this.opts.sortScanLimit) {
+          const broad = this.broadSortPlan(ctx, exp);
+          out = { ...out, ...broad.read(await run(broad.statements)) };
+        }
+        grouped = groupRows(
+          out.rows,
+          !out.hasMore && (!out.needsBroadSort || out.total <= this.opts.sortScanLimit),
+          after,
+          offset,
+          page,
+          limit,
+        );
+      }
+    }
     const matcher = makeMatcher(exp.matchTerms, exp.prefixes);
-    const hits: SearchHit<D>[] = out.rows.map((row) => {
+    const shownRows = grouped ? grouped.page.map((x) => x.row) : out.rows;
+    const withMode = (c: CursorState): CursorState => (ctx.mode === 'or' ? { ...c, o: 1 } : c);
+    const hits: SearchHit<D>[] = shownRows.map((row, i) => {
       const body = JSON.parse(String(row.body)) as D;
       const hit: SearchHit<D> = { id: String(row.id), score: row.score };
       const shown = project(storedPart(s, body), req.fields);
@@ -713,26 +750,38 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
         const pt = pointOf(s, body);
         if (pt) hit.distanceKm = Math.round(distanceKm(near, pt[0], pt[1]) * 1000) / 1000;
       }
-      if (req.hitCursors) hit.cursor = encodeCursor(key, ctx.mode === 'or' ? { ...row.cursor, o: 1 } : row.cursor);
+      if (grouped) {
+        const g = grouped.page[i]!;
+        hit.group = { value: g.value, count: g.count };
+        if (req.hitCursors) hit.cursor = encodeCursor(key, withMode({ ...row.cursor, g: grouped.start + i + 1 }));
+      } else if (req.hitCursors) hit.cursor = encodeCursor(key, withMode(row.cursor));
       Object.assign(hit, annotate(body, s.textFields, s.analyzer, matcher, req));
       return hit;
     });
-    const total = Math.max(out.total, offset + hits.length);
+    const total = grouped ? grouped.total : Math.max(out.total, offset + hits.length);
     const pages = Math.max(1, Math.ceil(total / limit));
-    if (!after && !hits.length && page > 1 && out.total > 0 && page > pages)
+    if (!grouped && !after && !hits.length && page > 1 && out.total > 0 && page > pages)
       return this.search({ ...req, page: pages });
     const last = out.rows.at(-1);
+    let cursor = last && out.hasMore ? encodeCursor(key, withMode(last.cursor)) : null;
+    if (grouped) {
+      const lg = grouped.page.at(-1);
+      cursor =
+        lg && grouped.more
+          ? encodeCursor(key, withMode({ ...lg.row.cursor, g: grouped.start + grouped.page.length }))
+          : null;
+    }
     const response: SearchResponse<D> = {
       hits,
       facets: out.facets,
       total,
-      totalExact: out.totalExact,
+      totalExact: grouped ? grouped.exhausted : out.totalExact,
       facetsExact: out.facetsExact,
-      page: after ? 0 : page,
+      ...(grouped ? { collapseExact: grouped.exhausted } : {}),
+      page: after ? 0 : grouped ? Math.floor(grouped.start / limit) + 1 : page,
       pages,
       limit,
-      cursor:
-        last && out.hasMore ? encodeCursor(key, ctx.mode === 'or' ? { ...last.cursor, o: 1 } : last.cursor) : null,
+      cursor,
       took: ms(now() - t0),
       version: out.version,
       meta: {
@@ -741,6 +790,7 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
         roundTrips: stats.trips,
         ...(ctx.mode === 'or' ? { fallback: true } : {}),
         ...(sortExact ? {} : { sortExact: false }),
+        ...(grouped ? { matches: out.total } : {}),
       },
     };
     if (exp.corrections.size) response.suggestion = this.suggestion(parsed, exp.corrections);
@@ -1103,7 +1153,7 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
     const skip = ctx.after ? 0 : ctx.offset;
     let hitsSql: string;
     let kind: 'rank' | 'rid' | 'sort';
-    const bodyCols = `d.id AS id, d.body AS body`;
+    const bodyCols = `d.id AS id, d.body AS body${ctx.collapse ? `, ${groupExpr(ctx.collapse.field)} AS g` : ''}`;
     if (ctx.sort.length) {
       kind = 'sort';
       const sortCols = ctx.sort.map((k) => this.sortExpr(ctx, k.field));
@@ -1190,7 +1240,7 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
         hitRows = (from < 0 ? [] : scored.slice(from)).map((e) => ({ ...e.x, boosted: e.s }));
       }
       const hasMore = hitRows.length > ctx.limit;
-      const rows = hitRows.slice(0, ctx.limit).map((x) => {
+      const toRow = (x: Record<string, unknown>): PlanRow => {
         const rid = Number(x.rid);
         if (kind === 'rank' && ctx.ranking) {
           const sc = Number(x.boosted);
@@ -1206,7 +1256,8 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
           return { id: String(x.id), body: x.body, score: 0, sort: sv, cursor: { r: rid, v: sv } as CursorState };
         }
         return { id: String(x.id), body: x.body, score: 0, cursor: { r: rid } as CursorState };
-      });
+      };
+      const rows = hitRows.slice(0, ctx.limit).map((x): PlanRow => ({ ...toRow(x), g: x.g }));
       return {
         rows,
         hasMore,
@@ -1240,7 +1291,8 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
     const where = [`d.rid IN (SELECT rowid FROM ${l.fts} WHERE ${l.fts} MATCH ?)`, rs, cur]
       .filter(Boolean)
       .join(' AND ');
-    const sql = `SELECT d.rid AS rid, d.id AS id, d.body AS body, ${sel} FROM ${l.docs} d WHERE ${where} ORDER BY ${this.sortOrder(ctx, ctx.sort)} LIMIT ? OFFSET ?`;
+    const g = ctx.collapse ? `, ${groupExpr(ctx.collapse.field)} AS g` : '';
+    const sql = `SELECT d.rid AS rid, d.id AS id, d.body AS body${g}, ${sel} FROM ${l.docs} d WHERE ${where} ORDER BY ${this.sortOrder(ctx, ctx.sort)} LIMIT ? OFFSET ?`;
     return {
       statements: [{ sql, params: p }],
       read: (res) => {
@@ -1249,7 +1301,7 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
           hasMore: hitRows.length > ctx.limit,
           rows: hitRows.slice(0, ctx.limit).map((x) => {
             const sv = ctx.sort.map((_, i) => (x[`s${i}`] ?? null) as number | string | null);
-            return { id: String(x.id), body: x.body, score: 0, sort: sv, cursor: { r: Number(x.rid), v: sv } };
+            return { id: String(x.id), body: x.body, score: 0, sort: sv, cursor: { r: Number(x.rid), v: sv }, g: x.g };
           }),
           needsBroadSort: false,
         };
@@ -1339,6 +1391,64 @@ function facetSql(fields: readonly string[], from: string): { cte: string; group
   };
 }
 
+interface Grouped {
+  /** The groups of this page: best row (first in result order), value, members among the candidates. */
+  page: Array<{ row: PlanRow; value: string | null; count: number }>;
+  /** Index of the page's first group. */
+  start: number;
+  /** Groups known (exact when `exhausted`, else a lower bound). */
+  total: number;
+  more: boolean;
+  /** The candidates held every match: groups and counts are exact. */
+  exhausted: boolean;
+}
+
+/** Groups candidate rows (in result order) by collapse value and picks the requested page of groups. */
+function groupRows(
+  rows: readonly PlanRow[],
+  exhausted: boolean,
+  after: CursorState | null,
+  offset: number,
+  page: number,
+  limit: number,
+): Grouped {
+  const groups: Array<{ row: PlanRow; value: string | null; count: number }> = [];
+  const byValue = new Map<string, { count: number }>();
+  for (const row of rows) {
+    const value = row.g === null || row.g === undefined ? null : String(row.g);
+    const g = value === null ? undefined : byValue.get(value);
+    if (g) g.count++;
+    else {
+      const ng = { row, value, count: 1 };
+      groups.push(ng);
+      if (value !== null) byValue.set(value, ng);
+    }
+  }
+  let start: number;
+  if (after) {
+    // Resume after the previous page's last group (found by its best hit), else after as many groups.
+    const i = groups.findIndex((x) => x.row.cursor.r === after.r);
+    start = i >= 0 ? i + 1 : (after.g ?? 0);
+  } else if (exhausted) start = (Math.min(page, Math.max(1, Math.ceil(groups.length / limit))) - 1) * limit;
+  else start = offset;
+  const shown = groups.slice(start, start + limit);
+  const more = start + shown.length < groups.length || !exhausted;
+  const total = exhausted ? groups.length : Math.max(groups.length, start + shown.length + (more ? 1 : 0));
+  return { page: shown, start, total, more, exhausted };
+}
+
+/**
+ * SQL for the value a document collapses on (as {@link collapseValue}: first value of an array, booleans as
+ * 'true' / 'false', numbers as text; null when missing).
+ */
+function groupExpr(field: string): string {
+  const p = jsonPath(field);
+  const p0 = `${p.slice(0, -1)}[0]'`;
+  const scalar = (path: string) =>
+    `CASE json_type(d.body, ${path}) WHEN 'true' THEN 'true' WHEN 'false' THEN 'false' WHEN 'text' THEN json_extract(d.body, ${path}) WHEN 'integer' THEN CAST(json_extract(d.body, ${path}) AS TEXT) WHEN 'real' THEN CAST(json_extract(d.body, ${path}) AS TEXT) END`;
+  return `CASE WHEN json_type(d.body, ${p}) = 'array' THEN ${scalar(p0)} ELSE ${scalar(p)} END`;
+}
+
 /** Safety bound on first-letter typo candidates per statement (rows read), like the live-vocabulary scan's. */
 const CROSS_CAP = 20_000;
 
@@ -1365,6 +1475,8 @@ interface QueryCtx {
   mode: 'and' | 'or';
   /** Facet fields counted under relaxed filters (each without its own field's conditions). */
   disjunctive: string[];
+  /** Collapse: the hits statement fetches the first `limit` + 1 candidates (no cursor / offset; grouped in JS). */
+  collapse: { field: string } | null;
 }
 
 interface PlanRow {
@@ -1373,6 +1485,8 @@ interface PlanRow {
   score: number;
   sort?: Array<number | string | null>;
   cursor: CursorState;
+  /** Collapse value (only with `collapse`). */
+  g?: unknown;
 }
 
 interface WindowResult {

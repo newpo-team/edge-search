@@ -51,6 +51,8 @@ export function queryKey(req: SearchRequest): string {
       req.prefix !== false,
       req.boost ?? null,
       req.near ?? null,
+      // appended only when set, so cursors of requests without it keep their keys
+      ...(req.collapse ? [req.collapse] : []),
     ]),
   ).toString(36);
 }

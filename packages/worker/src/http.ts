@@ -361,6 +361,8 @@ export function searchFromQuery(p: URLSearchParams): HybridSearchRequest {
   if (facets) r.facets = facets;
   const disjunctive = p.get('disjunctiveFacets');
   if (disjunctive) r.disjunctiveFacets = ['1', 'true', 'yes'].includes(disjunctive) || list('disjunctiveFacets')!;
+  if (p.get('collapse'))
+    r.collapse = { field: p.get('collapse')!, ...(p.has('collapseDepth') ? { depth: num('collapseDepth') } : {}) };
   const fields = p.has('fields') ? (list('fields') ?? []) : undefined;
   if (fields) r.fields = fields;
   const sort = list('sort');

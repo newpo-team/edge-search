@@ -208,6 +208,43 @@ export function runContract(name: string, make: Factory, caps: Capabilities = {}
       await expect(b.search({ facets: ['tags'], disjunctiveFacets: ['category'] })).rejects.toThrow(/disjunctive/);
     });
 
+    it('collapses results by a field: best hit per value, with the group size', async () => {
+      const b = await make(schema, products);
+      const groupsOf = (r: Awaited<ReturnType<typeof b.search>>) =>
+        Object.fromEntries(r.hits.map((h) => [h.group?.value, h.group?.count]));
+      // Text query: video matches 4 generators and 1 editor.
+      const r = await b.search({ q: 'video', collapse: { field: 'category' } });
+      expect(r.hits).toHaveLength(2);
+      expect(r.total).toBe(2);
+      expect(r.collapseExact).toBe(true);
+      expect(groupsOf(r)).toEqual({ generator: 4, editor: 1 });
+      expect(r.meta?.matches).toBeGreaterThanOrEqual(2); // matching documents (an estimate beyond the window)
+      // The best hit of each group is the one an uncollapsed search ranks first.
+      const plain = await ids(b, { q: 'video' });
+      expect(r.hits.find((h) => h.group?.value === 'generator')?.id).toBe(plain.find((id) => id !== 'descript'));
+      // Sorted: the best per group in sort order; pages and cursors walk groups.
+      const sorted = { sort: [{ field: 'rank' }], collapse: { field: 'category' } };
+      expect(await ids(b, sorted)).toEqual(['heygen', 'descript']);
+      expect(await ids(b, { ...sorted, limit: 1, page: 2 })).toEqual(['descript']);
+      const p1 = await b.search({ ...sorted, limit: 1 });
+      expect(p1.hits.map((h) => h.id)).toEqual(['heygen']);
+      const p2 = await b.search({ ...sorted, limit: 1, cursor: p1.cursor! });
+      expect(p2.hits.map((h) => h.id)).toEqual(['descript']);
+      expect(p2.cursor).toBeNull();
+      // Arrays collapse on their first value; every document once.
+      const tags = await b.search({ collapse: { field: 'tags' } });
+      expect(groupsOf(tags)).toEqual({ 'AI Avatars': 3, 'Text to Video': 2, Editing: 1 });
+      // Facets still count documents.
+      const f = await b.search({ q: 'video', collapse: { field: 'category' }, facets: ['category'] });
+      if (f.facetsExact) expect(f.facets.category).toEqual({ generator: 4, editor: 1 });
+      // A cursor of an uncollapsed search does not fit a collapsed one.
+      await expect(
+        b.search({ ...sorted, cursor: (await b.search({ sort: [{ field: 'rank' }], limit: 1 })).cursor! }),
+      ).rejects.toThrow(/cursor/);
+      await expect(b.search({ collapse: { field: 'name' } })).rejects.toThrow(/filterable or a facet/);
+      await expect(b.search({ collapse: { field: 'category', depth: 0 } })).rejects.toThrow(/depth/);
+    });
+
     it('sorts (nulls last), pages and clamps', async () => {
       const b = await make(schema, products);
       expect(await ids(b, { sort: [{ field: 'rank' }] })).toEqual([

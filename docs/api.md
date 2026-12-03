@@ -153,22 +153,49 @@ narrow query with one disjunctive facet, +6k rows / +23 ms with two; a relaxed q
 precomputed `refreshStats()` counts instead and can be cheaper). The worker's GET form takes
 `disjunctiveFacets=1` or `disjunctiveFacets=state,company`.
 
+### Collapse (grouping)
+
+One hit per value of a field — the best clip per video, one card per employer on a job board — with the number of
+matching documents in each group:
+
+```ts
+const r = await ix.search({ q: 'nurse', collapse: { field: 'company' }, limit: 20 });
+// r.hits[i].group = { value: 'Acme Health', count: 37 }   (count includes the hit itself)
+// r.total / pages / cursor count groups; r.meta.matches = matching documents
+// r.collapseExact: false when groups were built from a window of the matches (below)
+```
+
+The field must be `filterable` or a facet, and stored. Arrays collapse on their first value; documents without a
+value are not collapsed (each is its own group, `value: null`). Facets still count documents. Sorting, boosts, filters
+and cursors work as usual; a cursor resumes after the last group shown.
+
+| Backend | How                                                                                                                                                                                                                                                                                                        | Exact?                                            |
+| ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- |
+| memory  | groups every match                                                                                                                                                                                                                                                                                         | always                                            |
+| sqlite  | groups the first `depth` matches in result order (default max(200, 5 × groups up to the page end), ≤ 5,000), fetched by the hits statement in the same round trip; one deeper retry when a page comes up short. Measured on D1 at 50k postings, collapse by company: +360–815 rows read, +10–20 ms locally | when the matches fit in `depth` (`collapseExact`) |
+| sharded | each shard collapses and returns its first (skipped + limit) groups; same values merge (best hit, counts summed); pages re-read earlier groups (≤ 1,000 groups deep)                                                                                                                                       | when every shard's list was complete and exact    |
+
+When `collapseExact` is false, group counts are lower bounds, `total` is a lower bound (`totalExact: false`), and a
+group whose every match lies beyond the window is not returned. The worker's GET form takes
+`collapse=field&collapseDepth=n`.
+
 ## SearchResponse
 
 ```ts
 {
-  hits: [{ id, score, doc?, highlights?, matches?, sort?, cursor?, distanceKm? }],
+  hits: [{ id, score, doc?, highlights?, matches?, sort?, cursor?, distanceKm?, group? }],
   facets: { state: { CA: 120, NY: 80 } },  // values in descending count order
   total: 1234,
   totalExact: true,    // false: total is an estimate (sqlite: more matches than the window)
   facetsExact: true,   // false: counts extrapolated from a sample, or precomputed (refreshStats)
+  collapseExact?: true, // with collapse: false when groups come from a window of the matches
   page: 1, pages: 62, limit: 20,
   cursor: 'c1.…' | null,
   took: 12.5,          // ms inside the backend
   version: '1750',
   suggestion?: 'registered nurse',  // "did you mean" when typos were corrected
   partial?: true,      // sharded: a shard failed or timed out
-  meta?: { rowsRead, statements, roundTrips, fallback?, sortExact?, shards? },
+  meta?: { rowsRead, statements, roundTrips, fallback?, sortExact?, shards?, matches? },
 }
 ```
 
