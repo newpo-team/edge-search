@@ -4,7 +4,7 @@
  * rebuilds it in one pass (batch your upserts). Fit: up to ~50k short documents — cap by snapshot size (keep it at
  * ≤ ~5–10 MB gzipped) rather than by count.
  *
- * Snapshot format v3 (written since 0.2) is gzipped NDJSON, streamed both ways so a Worker never holds the compressed
+ * Snapshot format v3 (written after 0.2.0) is gzipped NDJSON, streamed both ways so a Worker never holds the compressed
  * object, its text and the parsed snapshot at once (docs/architecture.md#memory-snapshots):
  *
  *     {"v":3,"backend":"memory","name":…,"version":…,"fingerprint":…,"nextSeq":…,"docs":N,"fields":[…]}

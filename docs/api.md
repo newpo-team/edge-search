@@ -153,13 +153,16 @@ A condition on a field not declared `filterable` (or `sortable` for ranges) thro
 ### `@edge-search/memory`
 
 ```ts
-import { MemoryIndex, openMemoryIndex } from '@edge-search/memory';
+import { loadIndex, MemoryIndex, openMemoryIndex } from '@edge-search/memory';
 
 const ix = new MemoryIndex(name, schema, version, docs?, store?); // direct use
 const ix2 = await openMemoryIndex({ version, store: env.BUCKET, load: () => loadAll(), waitUntil }, name, schema);
 ix.searchSync(req);   // synchronous search
-ix.toSnapshot();      // JSON snapshot; MemoryIndex.fromSnapshot(schema, snap)
-await ix.snapshot();  // writes <name>/<version>/memory.json.gz to the store
+await ix.snapshot();  // streams snapshot v3 (gzipped NDJSON) to <name>/<version>/memory.json.gz in the store
+await loadIndex(store, name, version, schema); // streams it back (also reads v2); null when missing
+MemoryIndex.fromStream(schema, gunzippedBytes); // the same from any ReadableStream<Uint8Array>
+ix.snapshotLines();   // the v3 lines, lazily (a Generator<string>)
+ix.toSnapshot();      // in-memory v2 object; MemoryIndex.fromSnapshot(schema, snap) — small indexes / tests
 ```
 
 `openMemoryIndex` keeps one index per name in the isolate: same version → same object; new version → loads the
