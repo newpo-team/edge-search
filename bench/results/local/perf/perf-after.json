@@ -1,0 +1,406 @@
+{
+  "at": "2026-12-03T03:51:49.152Z",
+  "opts": "{\"rankWindow\":500000}",
+  "shapes": [
+    {
+      "name": "rank broad \"engineer\"",
+      "p50": 422,
+      "p95": 469,
+      "rowsRead": 1085,
+      "trips": 1,
+      "total": 436109,
+      "exact": false,
+      "sortExact": true,
+      "hits": 25,
+      "firstIds": [
+        "j1-563505",
+        "j1-610513",
+        "j1-783647"
+      ]
+    },
+    {
+      "name": "rank broad \"registered nurse\"",
+      "p50": 38,
+      "p95": 45,
+      "rowsRead": 1086,
+      "trips": 1,
+      "total": 15186,
+      "exact": false,
+      "sortExact": true,
+      "hits": 25,
+      "firstIds": [
+        "j1-940339",
+        "j1-738368",
+        "j1-946783"
+      ]
+    },
+    {
+      "name": "rank narrow \"kubernetes terraform\"",
+      "p50": 55,
+      "p95": 86,
+      "rowsRead": 1086,
+      "trips": 1,
+      "total": 11424,
+      "exact": false,
+      "sortExact": true,
+      "hits": 25,
+      "firstIds": [
+        "j1-959219",
+        "j1-592133",
+        "j1-695557"
+      ]
+    },
+    {
+      "name": "sort posted, filter state=TX",
+      "p50": 8,
+      "p95": 9,
+      "rowsRead": 5008,
+      "trips": 1,
+      "total": 95347,
+      "exact": false,
+      "sortExact": false,
+      "hits": 25,
+      "firstIds": [
+        "j1-999098",
+        "j1-999642",
+        "j1-999699"
+      ]
+    },
+    {
+      "name": "sort posted, filter category",
+      "p50": 7,
+      "p95": 9,
+      "rowsRead": 5008,
+      "trips": 1,
+      "total": 139082,
+      "exact": false,
+      "sortExact": false,
+      "hits": 25,
+      "firstIds": [
+        "j1-998380",
+        "j1-999017",
+        "j1-999486"
+      ]
+    },
+    {
+      "name": "sort posted, 2 filters",
+      "p50": 8,
+      "p95": 8,
+      "rowsRead": 5008,
+      "trips": 1,
+      "total": 49915,
+      "exact": false,
+      "sortExact": false,
+      "hits": 25,
+      "firstIds": [
+        "j1-998420",
+        "j1-999486",
+        "j1-997548"
+      ]
+    },
+    {
+      "name": "sort posted, \"data scientist\"",
+      "p50": 21,
+      "p95": 29,
+      "rowsRead": 5010,
+      "trips": 1,
+      "total": 42568,
+      "exact": false,
+      "sortExact": false,
+      "hits": 25,
+      "firstIds": [
+        "j1-998163",
+        "j1-999712",
+        "j1-997968"
+      ]
+    },
+    {
+      "name": "sort salary, \"nurse\"",
+      "p50": 11,
+      "p95": 14,
+      "rowsRead": 5009,
+      "trips": 1,
+      "total": 30750,
+      "exact": false,
+      "sortExact": false,
+      "hits": 25,
+      "firstIds": [
+        "j1-988685",
+        "j1-982008",
+        "j1-984878"
+      ]
+    },
+    {
+      "name": "sort 2 keys, filter state=NY",
+      "p50": 9,
+      "p95": 9,
+      "rowsRead": 5008,
+      "trips": 1,
+      "total": 168180,
+      "exact": false,
+      "sortExact": false,
+      "hits": 25,
+      "firstIds": [
+        "j1-999346",
+        "j1-997353",
+        "j1-998568"
+      ]
+    },
+    {
+      "name": "sort posted, city=Denver",
+      "p50": 16,
+      "p95": 17,
+      "rowsRead": 17512,
+      "trips": 2,
+      "total": 11973,
+      "exact": false,
+      "sortExact": true,
+      "hits": 25,
+      "firstIds": [
+        "j1-993544",
+        "j1-994455",
+        "j1-996338"
+      ]
+    },
+    {
+      "name": "sort posted, city=Boise",
+      "p50": 24,
+      "p95": 29,
+      "rowsRead": 14668,
+      "trips": 2,
+      "total": 3143,
+      "exact": false,
+      "sortExact": true,
+      "hits": 25,
+      "firstIds": [
+        "j1-999537",
+        "j1-991656",
+        "j1-992115"
+      ]
+    },
+    {
+      "name": "sort posted, \"pharmacist\"",
+      "p50": 22,
+      "p95": 28,
+      "rowsRead": 19060,
+      "trips": 2,
+      "total": 15766,
+      "exact": false,
+      "sortExact": true,
+      "hits": 25,
+      "firstIds": [
+        "j1-998380",
+        "j1-997538",
+        "j1-998912"
+      ]
+    },
+    {
+      "name": "sort salary, \"kubernetes terraform\"",
+      "p50": 33,
+      "p95": 52,
+      "rowsRead": 15627,
+      "trips": 2,
+      "total": 11424,
+      "exact": false,
+      "sortExact": true,
+      "hits": 25,
+      "firstIds": [
+        "j1-319111",
+        "j1-527210",
+        "j1-805280"
+      ]
+    },
+    {
+      "name": "sort 2 keys, city=Denver",
+      "p50": 34,
+      "p95": 36,
+      "rowsRead": 17705,
+      "trips": 2,
+      "total": 11973,
+      "exact": false,
+      "sortExact": true,
+      "hits": 25,
+      "firstIds": [
+        "j1-14291",
+        "j1-527210",
+        "j1-188504"
+      ]
+    },
+    {
+      "name": "sort posted, city=Denver, pages 1-5",
+      "p50": 123,
+      "p95": 152,
+      "rowsRead": 95175,
+      "trips": 10,
+      "total": 11973,
+      "exact": false,
+      "sortExact": true,
+      "hits": 25,
+      "firstIds": [
+        "j1-997378",
+        "j1-967914",
+        "j1-967983"
+      ]
+    },
+    {
+      "name": "near Denver 40 km, _distance",
+      "p50": 22,
+      "p95": 45,
+      "rowsRead": 7814,
+      "trips": 2,
+      "total": 11973,
+      "exact": false,
+      "sortExact": true,
+      "hits": 25,
+      "firstIds": [
+        "j1-391953",
+        "j1-643003",
+        "j1-603302"
+      ]
+    },
+    {
+      "name": "near Boise 30 km, _distance",
+      "p50": 35,
+      "p95": 35,
+      "rowsRead": 7785,
+      "trips": 2,
+      "total": 2950,
+      "exact": false,
+      "sortExact": true,
+      "hits": 25,
+      "firstIds": [
+        "j1-242271",
+        "j1-811275",
+        "j1-168409"
+      ]
+    },
+    {
+      "name": "near Denver 40 km + \"engineer\", _distance",
+      "p50": 70,
+      "p95": 81,
+      "rowsRead": 8118,
+      "trips": 2,
+      "total": 5370,
+      "exact": false,
+      "sortExact": true,
+      "hits": 25,
+      "firstIds": [
+        "j1-643003",
+        "j1-45002",
+        "j1-511128"
+      ]
+    },
+    {
+      "name": "near Denver, _distance, pages 1-5",
+      "p50": 176,
+      "p95": 199,
+      "rowsRead": 43198,
+      "trips": 10,
+      "total": 11973,
+      "exact": false,
+      "sortExact": true,
+      "hits": 25,
+      "firstIds": [
+        "j1-418977",
+        "j1-517947",
+        "j1-200048"
+      ]
+    },
+    {
+      "name": "sort posted, cursor pages 1-5",
+      "p50": 55,
+      "p95": 78,
+      "rowsRead": 24790,
+      "trips": 5,
+      "total": 95347,
+      "exact": false,
+      "sortExact": false,
+      "hits": 25,
+      "firstIds": [
+        "j1-999800",
+        "j1-999842",
+        "j1-999883"
+      ]
+    },
+    {
+      "name": "near NYC 80 km, _distance",
+      "p50": 37,
+      "p95": 48,
+      "rowsRead": 12010,
+      "trips": 2,
+      "total": 147863,
+      "exact": false,
+      "sortExact": true,
+      "hits": 25,
+      "firstIds": [
+        "j1-788988",
+        "j1-197915",
+        "j1-141747"
+      ]
+    },
+    {
+      "name": "near Austin 40 km, _distance",
+      "p50": 22,
+      "p95": 32,
+      "rowsRead": 10194,
+      "trips": 2,
+      "total": 41582,
+      "exact": false,
+      "sortExact": true,
+      "hits": 25,
+      "firstIds": [
+        "j1-854836",
+        "j1-950567",
+        "j1-425649"
+      ]
+    },
+    {
+      "name": "near NYC 80 km + \"engineer\", _distance",
+      "p50": 61,
+      "p95": 81,
+      "rowsRead": 11676,
+      "trips": 2,
+      "total": 66675,
+      "exact": false,
+      "sortExact": true,
+      "hits": 25,
+      "firstIds": [
+        "j1-788988",
+        "j1-197915",
+        "j1-216873"
+      ]
+    },
+    {
+      "name": "near NYC 80 km + \"engineer\", relevance",
+      "p50": 216,
+      "p95": 224,
+      "rowsRead": 2378,
+      "trips": 1,
+      "total": 66675,
+      "exact": false,
+      "sortExact": true,
+      "hits": 25,
+      "firstIds": [
+        "j1-822279",
+        "j1-789269",
+        "j1-859163"
+      ]
+    },
+    {
+      "name": "near NYC, _distance, cursor pages 1-5",
+      "p50": 128,
+      "p95": 130,
+      "rowsRead": 78155,
+      "trips": 10,
+      "total": 147863,
+      "exact": false,
+      "sortExact": true,
+      "hits": 25,
+      "firstIds": [
+        "j1-346030",
+        "j1-692855",
+        "j1-125675"
+      ]
+    }
+  ]
+}

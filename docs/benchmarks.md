@@ -78,11 +78,66 @@ afterwards.
 6. **Writes**: 5.0 rows written per new document (measured locally and on Cloudflare), $5 per million documents
    beyond the included 50M rows/month. One D1 database ingested 2,886 documents/s from a single writer (remote); the
    offline node builder writes ≈ 4,100–4,300 documents/s into SQLite files.
-7. **Exact sorts are the expensive query class**: an exact sort reads ≈ 4 rows per match. `sortScanLimit` (20k per
+7. **Exact sorts are the expensive query class**: a full sort reads ≈ 3–4 rows per match; since the index walk (see
+   [production-shaped queries](#production-shaped-queries-sparse-rowids-700k-documents)) an indexed first key costs
+   ≈ 1–1.5 rows per match. Before it: an exact sort read ≈ 4 rows per match. `sortScanLimit` (20k per
    shard) caps it; above, results are sorted within the window (`meta.sortExact: false`). With 4 shards more queries
    fall under the per-shard limit, so sorted queries read more rows (avg 86k vs 6.7k on one shard) but stay exact.
 8. **Maintenance** (`refreshTerms` + `refreshStats`) reads the whole shard: 2.5 minutes per 2.5M-document shard with a
    warm page cache locally (longer cold); schedule it hourly or nightly, not per write.
+
+## Production-shaped queries (sparse rowids, 700k documents)
+
+A production job-board index (2 shards of ≈ 570k documents, rowids up to ≈ 770k after deletes) spent most of its
+search rows on exact sorts and was slowest on nearest-first geo queries; `rankWindow` (500k) left ≈ 29% of each shard
+unreachable by relevance ranking. This run reproduces that shape locally: `build.ts --count 1000000 --geo --sparse
+40:750000` (1M postings with a lat/lng point, then ≈ 40% of the first 750k removed: 700k documents, rowids 1–1M),
+`rankWindow` 500k, queried through the bench Worker (local workerd D1, real row counters), `bench/perf.ts`, 5 reps
+after a warm-up; times are server-side p50 / p95 in ms on a shared machine (±30% noise between runs). Before = the
+release before these changes, after = this branch. Raw: `bench/results/local/perf/` (`perf-before/after.json`, `suite-before/after.json`).
+
+| Query (limit 25)                            | rows read before       | rows read after       | before p50 / p95 | after p50 / p95 | trips   |
+| ------------------------------------------- | ---------------------- | --------------------- | ---------------- | --------------- | ------- |
+| rank broad "engineer"                       | 1,087                  | 1,085                 | 365 / 398        | 422 / 469       | 1 → 1   |
+| rank broad "registered nurse"               | 1,088                  | 1,086                 | 31 / 33          | 38 / 45         | 1 → 1   |
+| sort posted, city=Denver (8k matches)       | 37,555                 | 17,512                | 40 / 54          | 16 / 17         | 2 → 2   |
+| sort posted, "pharmacist"                   | 48,044                 | 19,060                | 48 / 61          | 22 / 28         | 2 → 2   |
+| sort salary, "kubernetes terraform"         | 35,721                 | 15,627                | 47 / 58          | 33 / 52         | 2 → 2   |
+| sort 2 keys, city=Denver                    | 37,555                 | 17,705                | 31 / 50          | 34 / 36         | 2 → 2   |
+| sort posted, city=Boise (2k matches)        | 14,671                 | 14,668                | 25 / 31          | 24 / 29         | 2 → 2   |
+| sort posted, city=Denver, 5 cursor pages    | 187,275                | 95,175                | 215 / 225        | 123 / 152       | 10 → 10 |
+| near Denver 40 km, `_distance`              | 39,557                 | 7,814                 | 49 / 76          | 22 / 45         | 2 → 2   |
+| near Boise 30 km, `_distance`               | 16,721                 | 7,785                 | 32 / 32          | 35 / 35         | 2 → 2   |
+| near Denver 40 km + "engineer", `_distance` | 21,838                 | 8,118                 | 80 / 85          | 70 / 81         | 2 → 2   |
+| near Denver, `_distance`, 5 cursor pages    | 197,507                | 43,198                | 273 / 303        | 176 / 199       | 10 → 10 |
+| near NYC 80 km (150k matches), `_distance`  | 7,489 (window-sorted)  | 12,010 (exact)        | 12 / 21          | 37 / 48         | 1 → 2   |
+| near NYC, `_distance`, 5 cursor pages       | 37,195 (window-sorted) | 78,155 (exact)        | 75 / 92          | 128 / 130       | 5 → 10  |
+| sort posted, state=TX (95k matches)         | 5,011 (window-sorted)  | 5,008 (window-sorted) | 6 / 6            | 8 / 9           | 1 → 1   |
+
+- **rankWindow**: the window now holds 500k documents instead of the ≈ 400k between `max(rid) − 500k` and the top,
+  so broad relevance queries rank 25% more documents (latency up accordingly, rows read unchanged). The boundary
+  refresh (`refreshRankWindow()`) reads 500k rows in 77 ms (walking the documents table instead: 1.9 s).
+- **Exact sorts** with an indexed first key: −53% to −60% rows, cursor pages −49%. Sparse matches (Boise) keep the
+  full sort, which is cheaper there.
+- **Nearest first**: −50% to −80% rows for radii under `sortScanLimit`; radii above it are now exact instead of sorted
+  within the window, at ≈ 12k rows a page.
+
+The standard 64-query suite on the same shard (3 reps; `bench/run.ts --geo`), before → after:
+
+| Class    | rows read (avg) | server p50 / p95 ms   |
+| -------- | --------------- | --------------------- |
+| keyword  | 997 → 1,008     | 101 / 433 → 92 / 331  |
+| prefix   | 1,042 → 1,040   | 107 / 389 → 135 / 297 |
+| filtered | 1,305 → 1,315   | 157 / 266 → 195 / 404 |
+| faceted  | 8,676 → 8,681   | 123 / 300 → 130 / 333 |
+| typo     | 1,668 → 1,664   | 73 / 335 → 74 / 300   |
+| sorted   | 14,032 → 7,823  | 45 / 79 → 33 / 51     |
+| browse   | 3,415 → 3,413   | 8 / 15 → 9 / 9        |
+
+Filtered and a few keyword queries are slower because they are now correct: a narrow query (≤ `window` matches) whose
+matches lie partly below the rank window used to return only the in-window ones; it is now re-ranked over all of its
+matches (one extra statement, +60 rows; the FTS5 doclists are then decoded over the whole shard, e.g. +190 ms for
+"mechanical engineer" with two keyword filters). Relevance evaluation (`pnpm relevance`) is unchanged.
 
 ## Results
 
