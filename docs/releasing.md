@@ -1,6 +1,6 @@
 # Releasing and consuming edge-search
 
-Our own projects (visajobs, Lovely Router, the directory sites) do not link to a checkout of this repository. Each one
+Applications that use edge-search before it is on a registry do not link to a checkout of this repository. Each one
 installs **pinned tarballs** committed in its own `vendor/edge-search/`, so a fresh clone, a worktree or a deploy build
 gets exactly one known version: no registry, no token, and a change on `master` here never reaches a consumer until
 someone re-pins it. Imports stay `@edge-search/core`, `@edge-search/sqlite`, `@edge-search/memory`, `@edge-search/sharded`.
