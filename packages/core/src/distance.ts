@@ -40,22 +40,9 @@ export const typoWeight = (edits: number): number => (edits <= 0 ? 1 : edits ===
 export const FIRST_LETTER_MIN_LENGTH = 5;
 
 /**
- * Whether `candidate` may be a correction of `term` with an edit at the first letter: substitution (`gngineer`,
- * same second letter), deletion (`ngineer`: the term's first letter is the candidate's second), insertion or swap
- * (`negineer`: the term's second letter is the candidate's first). Candidates sharing the first letter are not
- * first-letter candidates (they are the regular ones). These are the keys the vocabulary lookups use.
- */
-export function firstLetterCandidate(term: string, candidate: string): boolean {
-  const [t0, t1] = [...term];
-  const [c0, c1] = [...candidate];
-  if (c0 === t0 || t0 === undefined || t1 === undefined) return false;
-  return c1 === t1 || c1 === t0 || c0 === t1;
-}
-
-/**
  * Picks the best correction for `term` among candidate vocabulary terms: the fewest edits, then the most documents,
- * then alphabetical. By default candidates must share the first letter; with `firstLetter`, candidates with a typo in
- * the first letter (see {@link firstLetterCandidate}) are accepted too for words of at least
+ * then alphabetical. By default candidates must share the first letter; with `firstLetter`, candidates with a
+ * different first letter (a typo at the first letter) are accepted too for words of at least
  * {@link FIRST_LETTER_MIN_LENGTH} letters, and lose ties on edits against same-first-letter candidates. Returns null
  * when nothing is within the budget.
  */
@@ -71,7 +58,7 @@ export function bestCorrection(
   for (const c of candidates) {
     if (c.term === term) continue;
     const same = c.term[0] === term[0];
-    if (!same && !(cross && firstLetterCandidate(term, c.term))) continue;
+    if (!same && !cross) continue;
     const d = boundedDistance(term, c.term, budget);
     if (d > budget) continue;
     const better =

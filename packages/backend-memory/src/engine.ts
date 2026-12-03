@@ -2,7 +2,7 @@
  * The in-memory inverted index behind {@link MemoryIndex}: built in one pass, immutable afterwards.
  *
  * Ranking: BM25 per field × field weight; typo matches × 0.6 (1 edit) / 0.4 (2 edits) — a first-letter typo only when
- * no same-first-letter correction exists; prefix completions × 0.8;
+ * it is closer than any same-first-letter correction; prefix completions × 0.8;
  * synonyms × 0.8; documents must match every query term — when none does, documents matching the most terms are
  * returned (score × coverage²); an exact / leading match of the whole query on the head field × 3 / × 1.6.
  *
@@ -10,9 +10,8 @@
  */
 import {
   bm25,
-  boundedDistance,
   FIRST_LETTER_MIN_LENGTH,
-  firstLetterCandidate,
+  fuzzyTerms,
   idf,
   textOf,
   typoBudget,
@@ -323,24 +322,19 @@ export class Engine {
     }
     const budget = fuzzy ? typoBudget(term.length) : 0;
     if (budget && !this.vocabSet.has(term) && !completions) {
+      // Every vocabulary term within the budget, one walk of the sorted vocabulary (an implicit trie). Terms with the
+      // typed first letter are used; a different first letter only for words of ≥ 5 letters and only when it is
+      // strictly closer than any same-first-letter term (or none is within reach).
+      const found = fuzzyTerms(this.vocab, term, budget);
+      let sameBest = Infinity;
+      for (const [v, d] of found) if (v[0] === term[0] && d < sameBest) sameBest = d;
+      const cross = term.length >= FIRST_LETTER_MIN_LENGTH;
       let best: [string, number] | null = null;
-      for (const v of this.vocab) {
-        if (Math.abs(v.length - term.length) > budget || v[0] !== term[0]) continue;
-        const dist = boundedDistance(term, v, budget);
-        if (dist > budget) continue;
-        put(v, typoWeight(dist));
-        if (!best || dist < best[1]) best = [v, dist];
+      for (const [v, d] of found) {
+        if (v[0] !== term[0] && !(cross && d < sameBest)) continue;
+        put(v, typoWeight(d));
+        if (!best || d < best[1] || (d === best[1] && v[0] === term[0] && best[0][0] !== term[0])) best = [v, d];
       }
-      // A typo in the first letter: only when no same-first-letter correction exists (bounded: one more scan with a
-      // two-character test before the edit distance).
-      if (!best && term.length >= FIRST_LETTER_MIN_LENGTH)
-        for (const v of this.vocab) {
-          if (Math.abs(v.length - term.length) > budget || !firstLetterCandidate(term, v)) continue;
-          const dist = boundedDistance(term, v, budget);
-          if (dist > budget) continue;
-          put(v, typoWeight(dist));
-          if (!best || dist < best[1]) best = [v, dist];
-        }
       if (best) corrections.set(term, best[0]);
     }
     return [...out];

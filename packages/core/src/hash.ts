@@ -4,7 +4,10 @@
  * @module
  */
 
-/** cyrb53: a 53-bit string hash (good distribution, not cryptographic). */
+/**
+ * cyrb53: a 53-bit string hash (good distribution, not cryptographic). From bryc's cyrb53 (public domain or MIT,
+ * https://github.com/bryc/code/blob/master/jshash/experimental/cyrb53.js); see THIRD_PARTY_NOTICES.md.
+ */
 export function hash53(str: string, seed = 0): number {
   let h1 = 0xdeadbeef ^ seed;
   let h2 = 0x41c6ce57 ^ seed;
