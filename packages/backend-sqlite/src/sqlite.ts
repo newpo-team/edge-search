@@ -1410,17 +1410,18 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
     const ors: string[] = [];
     for (let i = 0; i <= sort.length; i++) {
       const ands: string[] = [];
+      const ps: unknown[] = []; // kept only when the term is used
       for (let j = 0; j < i; j++) {
         const c = this.sortExpr(ctx, sort[j]!.field);
         if (v[j] === null || v[j] === undefined) ands.push(`${c} IS NULL`);
         else {
           ands.push(`${c} = ?`);
-          params.push(v[j]);
+          ps.push(v[j]);
         }
       }
       if (i === sort.length) {
         ands.push(`d.rid > ?`);
-        params.push(after.r);
+        ps.push(after.r);
       } else {
         const k = sort[i]!;
         const c = this.sortExpr(ctx, k.field);
@@ -1429,9 +1430,10 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
         if (k.dir === 'desc') {
           ands.push(`(${c} < ? OR ${c} IS NULL)`);
         } else ands.push(`(${c} > ? OR ${c} IS NULL)`);
-        params.push(x);
+        ps.push(x);
       }
       ors.push(`(${ands.join(' AND ')})`);
+      params.push(...ps);
     }
     return `(${ors.join(' OR ')})`;
   }
