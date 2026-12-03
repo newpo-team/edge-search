@@ -36,6 +36,7 @@ export class Search extends SearchRpc {}
 | `d1`             | `d1: ['DB']` or `['S0', 'S1', …]`, `readReplicas?`, `sqlite?` | one database or D1 shards; `readReplicas` reads through D1 sessions                                                 |
 | `durable-object` | `binding: 'SHARDS'`, `shards: N`, `sqlite?`                   | N `SearchShard` objects named `<index>:<i>`; the search runs inside each object                                     |
 | `memory`         | `bucket: 'DATA'`, `source: 'prefix/'`                         | built from NDJSON objects under `source`; snapshot at `<index>/<version>/memory.json.gz`, pointer `<index>/CURRENT` |
+| `segments`       | `bucket: 'DATA'`, `prefix?`, `segments?`                      | immutable segments in R2 for 100M+ documents ([design](segments-design.md)); bulk loads built offline, see below    |
 
 Common options: `public` (search without a key), `cacheTtl` (cache GET searches at the edge, seconds), `timeoutMs`
 (per shard). `sqlite` passes [SqliteIndex options](api.md#edge-searchsqlite) (`window`, `prefixIndex`,
@@ -60,6 +61,7 @@ index, 429 over the key's rate limit, 404 unknown index/route, 409 schema mismat
 | `POST /v1/indexes/:name/ingest`           | admin         | `{"prefix": "staging/"}` or `{"keys": [...]}`                                                                                                                                                                                                      |
 | `POST /v1/indexes/:name/export`           | admin         | `{"prefix"?: "backups/jobs/2026-11-18"}`                                                                                                                                                                                                           |
 | `POST /v1/indexes/:name/snapshot`         | admin         | memory indexes: rebuild from `source`, bump the version                                                                                                                                                                                            |
+| `* /v1/indexes/:name/store/…`             | admin         | segments indexes: object store protocol for offline builds (`es-segments … --target <this URL>`), keys limited to the index prefix                                                                                                                 |
 | `POST /v1/indexes/:name/vectors?space=s`  | admin         | hybrid: NDJSON `{"id", "values"}` lines (streamed), vectors computed elsewhere                                                                                                                                                                     |
 | `POST /v1/indexes/:name/vectors/backfill` | admin         | hybrid: `{"cursor"?, "maxDocs"?, "pageSize"?, "spaces"?}` → `{docs, vectors, next}`; 202 + background with a queue                                                                                                                                 |
 | `GET /v1/indexes/:name/vectors/status`    | admin         | hybrid: Vectorize `describe()` per space                                                                                                                                                                                                           |
@@ -235,6 +237,25 @@ Jobs never hold more than one page per side (`pageSize`, default 1,000 documents
 its budget plus one page. With `queue: true` the final report is logged and, when a bucket is configured, written to
 `moves/<index>/<op>-<time>.json`. `move` is available for `d1` indexes only; Durable Object shards move through
 `/export` + `/ingest`.
+
+## Segments indexes
+
+```jsonc
+{ "backend": "segments", "bucket": "DATA", "schema": { … },
+  "segments": { "budget": 8388608, "cacheApi": true, "sharedCache": 16777216, "maxMergeDocs": 200000 } }
+```
+
+Bulk loads are built offline and pushed through the Worker (no R2 S3 keys needed):
+
+```sh
+ES_STORE_TOKEN=<admin key> es-segments build --schema schema.json --name jobs --input jobs.ndjson.gz \
+  --target https://search.example.com/v1/indexes/jobs/store --segment-docs 5000000
+```
+
+`POST /documents` and `/documents/delete` add small segments and tombstones (≤ `maxWriteDocs` per call). Searches read
+pages through an isolate LRU (`sharedCache`) and the Cache API (`cacheApi`); `segments.budget` caps the pages one query
+holds. The cron runs `compact()` (merges up to `maxMergeDocs` live documents in the Worker; larger ones are reported for
+`es-segments compact`) and `gc()`.
 
 ## Maintenance cron
 

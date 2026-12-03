@@ -86,7 +86,7 @@ Known limits and trade-offs, by backend. Most are deliberate — each one keeps 
 ## segments
 
 - **Approximate counts and facets beyond the limits**: matches are counted exactly up to `countLimit` (10,000) per
-  segment and facets over the first `window` (1,000) matches, newest first; beyond, both are extrapolated from the
+  query (split across segments, ≥ 1,000 each) and facets over the first `window` (1,000) matches, newest first; beyond, both are extrapolated from the
   counted range (`totalExact` / `facetsExact` false). Accurate when matches spread evenly over insertion order.
 - **Ties and empty queries come back newest first** (the other backends: oldest first). An update moves a document to
   the newest position.
