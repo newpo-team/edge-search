@@ -82,6 +82,28 @@ describe('sqlite storage', () => {
     expect(s.hits.length).toBeGreaterThan(0);
   });
 
+  it('pages with a cursor through a NULL value of a first sort key that is not the last key', async () => {
+    type R = { id: string; text: string; a: number | null; b: number };
+    const ix = new SqliteIndex<R>({
+      driver: nodeDriver(new DatabaseSync(':memory:')),
+      name: 'r',
+      schema: { id: 'id', fields: { text: {} }, sortable: ['a', 'b'] },
+    });
+    await ix.upsert(Array.from({ length: 6 }, (_, i) => ({ id: `r${i}`, text: 'x', a: i < 3 ? 1 : null, b: i })));
+    const ids: string[] = [];
+    let cursor: string | undefined;
+    do {
+      const r = await ix.search({ sort: [{ field: 'b' }, { field: 'a' }], limit: 2, cursor });
+      ids.push(...r.hits.map((h) => h.id));
+      cursor = r.cursor ?? undefined;
+    } while (cursor);
+    expect(ids).toEqual(['r0', 'r1', 'r2', 'r3', 'r4', 'r5']);
+    // a cursor whose second key is NULL (it used to bind one parameter too many)
+    const p1 = await ix.search({ sort: [{ field: 'a' }, { field: 'b' }], limit: 4 });
+    const p2 = await ix.search({ sort: [{ field: 'a' }, { field: 'b' }], limit: 4, cursor: p1.cursor! });
+    expect([...p1.hits, ...p2.hits].map((h) => h.id)).toEqual(['r0', 'r1', 'r2', 'r3', 'r4', 'r5']);
+  });
+
   it('completes only prefixes of at least minPrefixLength letters', async () => {
     const ix = make(new DatabaseSync(':memory:'), { minPrefixLength: 3 });
     await ix.upsert(products);

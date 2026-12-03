@@ -90,6 +90,8 @@ All packages share one version.
   `refreshStats()`) and estimated from the rowid density until then. The window now applies only to broad queries
   (more matches than `window`); narrow queries are ranked in full, and a broad query whose window can't fill the page
   is re-ranked without it. Responses ranked within the window carry `meta.rankWindowed: true`.
+- sqlite: a sort cursor whose key value is NULL before the last sort key bound one parameter too many ("column index
+  out of range" on the next page).
 
 - Cursor paging of boosted queries repeated (or skipped) hits across pages when the recency origin defaulted to
   "now": each page recomputed "now", so boosted scores drifted in their last digits and the cursor comparison let the
