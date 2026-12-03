@@ -18,6 +18,18 @@ export interface HttpStoreOptions {
   retries?: number;
 }
 
+function join(parts: Uint8Array[]): Uint8Array {
+  let n = 0;
+  for (const p of parts) n += p.length;
+  const out = new Uint8Array(n);
+  let at = 0;
+  for (const p of parts) {
+    out.set(p, at);
+    at += p.length;
+  }
+  return out;
+}
+
 export function httpStore(o: HttpStoreOptions): SegmentStore {
   const base = o.url.replace(/\/$/, '');
   const partSize = o.partSize ?? 32 << 20;
@@ -78,22 +90,24 @@ export function httpStore(o: HttpStoreOptions): SegmentStore {
       let size = 0;
       let id: string | null = null;
       const parts: Array<{ partNumber: number; etag: string }> = [];
-      const join = () => {
-        const out = new Uint8Array(buffered);
-        let at = 0;
-        for (const b of buf) {
-          out.set(b, at);
-          at += b.length;
-        }
-        buf = [];
-        buffered = 0;
-        return out;
+      /** Removes the first `n` buffered bytes (all when n is undefined). */
+      const take = (n?: number): Uint8Array => {
+        const all = join(buf);
+        const cut = n === undefined ? all.length : Math.min(n, all.length);
+        const rest = all.subarray(cut);
+        buf = rest.length ? [rest.slice()] : [];
+        buffered = rest.length;
+        return all.subarray(0, cut);
       };
-      const flush = async () => {
-        const data = join();
+      // R2 needs every part but the last to have the same size: parts are cut at exactly partSize.
+      const flush = async (n?: number) => {
+        const data = take(n);
         id ??= ((await (await call(`/mpu/${enc(key)}`, { method: 'POST' })).json()) as { uploadId: string }).uploadId;
-        const n = parts.length + 1;
-        const r = await call(`/mpu/${enc(key)}?id=${encodeURIComponent(id)}&part=${n}`, { method: 'PUT', body: data });
+        const part = parts.length + 1;
+        const r = await call(`/mpu/${enc(key)}?id=${encodeURIComponent(id)}&part=${part}`, {
+          method: 'PUT',
+          body: data as BodyInit,
+        });
         parts.push((await r.json()) as { partNumber: number; etag: string });
       };
       return {
@@ -101,11 +115,11 @@ export function httpStore(o: HttpStoreOptions): SegmentStore {
           buf.push(c.slice());
           buffered += c.length;
           size += c.length;
-          if (buffered >= partSize) await flush();
+          while (buffered >= partSize) await flush(partSize);
         },
         async close() {
           if (!id) {
-            await call(`/o/${enc(key)}`, { method: 'PUT', body: join() });
+            await call(`/o/${enc(key)}`, { method: 'PUT', body: take() as BodyInit });
             return size;
           }
           if (buffered) await flush();

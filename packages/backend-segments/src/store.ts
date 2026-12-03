@@ -246,10 +246,18 @@ export function r2Store(bucket: R2Like, o: R2StoreOptions = {}): SegmentStore {
       let size = 0;
       let mpu: Awaited<ReturnType<R2Like['createMultipartUpload']>> | null = null;
       const parts: Array<{ partNumber: number; etag: string }> = [];
-      const flush = async () => {
-        const body = concatBytes(buf);
-        buf = [];
-        buffered = 0;
+      /** Removes the first `n` buffered bytes (all when n is undefined). */
+      const take = (n?: number): Uint8Array => {
+        const all = concatBytes(buf);
+        const cut = n === undefined ? all.length : Math.min(n, all.length);
+        const rest = all.subarray(cut);
+        buf = rest.length ? [rest.slice()] : [];
+        buffered = rest.length;
+        return all.subarray(0, cut);
+      };
+      // R2 needs every part but the last to have the same size: parts are cut at exactly partSize.
+      const flush = async (n?: number) => {
+        const body = take(n);
         mpu ??= await bucket.createMultipartUpload(key);
         parts.push(await mpu.uploadPart(parts.length + 1, body));
       };
@@ -258,11 +266,11 @@ export function r2Store(bucket: R2Like, o: R2StoreOptions = {}): SegmentStore {
           buf.push(c.slice());
           buffered += c.length;
           size += c.length;
-          if (buffered >= partSize) await flush();
+          while (buffered >= partSize) await flush(partSize);
         },
         async close() {
           if (!mpu) {
-            await bucket.put(key, concatBytes(buf));
+            await bucket.put(key, take());
             return size;
           }
           if (buffered) await flush();
