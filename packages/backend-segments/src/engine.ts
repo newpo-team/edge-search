@@ -313,9 +313,10 @@ async function runSegment(
     return p.order < w.o || (p.order === w.o && lo < w.d);
   };
 
-  const rangeBound = async (lo: number, hi: number, leadUb: number): Promise<number> => {
+  // Skip data is loaded (init above), so bounds are synchronous.
+  const rangeBound = (lo: number, hi: number, leadUb: number): number => {
     let ub = leadUb;
-    for (const c of others) if (c.scoring) for (const t of c.parts) ub += await t.boundIn(lo, hi);
+    for (const c of others) if (c.scoring) for (const t of c.parts) ub += t.boundInSync(lo, hi);
     return ub;
   };
 
@@ -342,14 +343,14 @@ async function runSegment(
         let sLast = Infinity;
         let sUb = 0;
         for (const t of lead.parts) {
-          const s = await t.superAt(lo);
+          const s = t.superAtSync(lo);
           if (!s) continue;
           sFirst = Math.min(sFirst, Math.max(lo, s.first));
           sLast = Math.min(sLast, s.last);
           sUb += s.ub;
         }
         if (sFirst === Infinity) break;
-        if (sFirst <= sLast && !mayEnter(await rangeBound(sFirst, sLast, sUb), sFirst)) {
+        if (sFirst <= sLast && !mayEnter(rangeBound(sFirst, sLast, sUb), sFirst)) {
           res.skipped++;
           lo = sLast + 1;
           continue;
@@ -372,7 +373,7 @@ async function runSegment(
       lo = Math.max(lo, first);
       if (lo > p.until) break;
       for (const a of ats) if (a.first <= hi) leadUb += a.ub;
-      if (pruning && !mayEnter(await rangeBound(lo, hi, leadUb), lo)) {
+      if (pruning && !mayEnter(rangeBound(lo, hi, leadUb), lo)) {
         res.skipped++;
         lo = hi + 1;
         continue;
@@ -436,7 +437,16 @@ async function runSegment(
     let cd: number[];
     let cs: number[];
     let cm: number[];
-    if (lead) {
+    if (lead && lead.parts.length === 1) {
+      // One lead term: its docs are already sorted and unique.
+      const t = lead.parts[0]!;
+      const r = await t.docsIn(lo, hi);
+      const ci = partClause.get(t);
+      const bit = ci === undefined || !lead.scoring ? 0 : 2 ** Math.min(ci, 30);
+      cd = r.docs;
+      cs = r.scores;
+      cm = new Array<number>(cd.length).fill(bit);
+    } else if (lead) {
       const map = new Map<number, [number, number]>();
       for (const t of lead.parts) {
         const { docs, scores } = await t.docsIn(lo, hi);

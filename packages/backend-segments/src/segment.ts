@@ -530,6 +530,11 @@ export class TermCursor {
   /** Superblock-level view: [first, last, bound] of the superblock containing the first doc ≥ doc. */
   async superAt(doc: number): Promise<{ first: number; last: number; ub: number } | null> {
     await this.init();
+    return this.superAtSync(doc);
+  }
+
+  /** {@link superAt} after `init()` resolved. */
+  superAtSync(doc: number): { first: number; last: number; ub: number } | null {
     if (this.single) return this.single.last < doc ? null : { first: 0, last: this.single.last, ub: this.max };
     const s = this.superFor(doc);
     if (s < 0) return null;
@@ -539,6 +544,11 @@ export class TermCursor {
   /** Upper bound for docs in [lo, hi] from superblock maxima (no block reads). */
   async boundIn(lo: number, hi: number): Promise<number> {
     await this.init();
+    return this.boundInSync(lo, hi);
+  }
+
+  /** {@link boundIn} after `init()` resolved. */
+  boundInSync(lo: number, hi: number): number {
     if (this.single) return this.single.last < lo ? 0 : this.max;
     let s = this.superFor(lo);
     if (s < 0) return 0;
@@ -716,6 +726,17 @@ export class BitmapCursor extends TermCursor {
 
   override async boundIn(): Promise<number> {
     return 0;
+  }
+
+  override boundInSync(): number {
+    return 0;
+  }
+
+  override superAtSync(doc: number) {
+    if (doc >= this.seg.n) return null;
+    const S = BitmapCursor.SPAN * 64;
+    const s = Math.floor(Math.max(0, doc) / S);
+    return { first: s * S, last: Math.min(this.seg.n - 1, (s + 1) * S - 1), ub: 0 };
   }
 
   override async docsIn(lo: number, hi: number): Promise<{ docs: number[]; scores: number[] }> {
