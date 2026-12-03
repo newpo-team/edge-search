@@ -104,3 +104,10 @@ export {
   resolveRanking,
   type ResolvedRanking,
 } from './ranking.js';
+export {
+  compareSearches,
+  DualWriteIndex,
+  type DualWriteMode,
+  type DualWriteOptions,
+  type SearchComparison,
+} from './dual.js';
