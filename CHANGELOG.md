@@ -84,6 +84,9 @@ All packages share one version.
   sized to hold ≈ 3 pages (cursor pages start at the cursor's distance), widening once before falling back to the full
   sort. Exact at any match count (previously window-sorted beyond `sortScanLimit`). Local 700k-document shard: 12k
   matches 39.6k → 7.8k rows, 61 → 23 ms; five cursor pages 198k → 43k rows.
+- sqlite: a search sends one statement fewer: the data version, document count and `facets_at` are read as scalar
+  columns of the window statement instead of a separate `_meta` statement (it stays a statement of its own only when
+  there is no window statement). A search was already one round trip in the common case.
 - **Streaming I/O everywhere in Workers** (128 MB isolates): no path reads or writes a whole object or body into
   memory any more. See the [memory budget](docs/architecture.md#memory-budget).
   - Memory snapshots use **format v3**, gzipped NDJSON streamed both ways (header, one line per document, posting

@@ -1102,6 +1102,8 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
     facetFields: readonly string[],
     /** Also read the rankWindow floor (rf), to tell whether a narrow query has matches below it. */
     rankFloor = false,
+    /** Also read the search meta (version, docs, facets_at) as header columns: no separate meta statement. */
+    withMeta = false,
   ): WindowPart {
     const l = this.layout;
     const W = this.opts.window;
@@ -1132,8 +1134,12 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
     const statements: SqlStatement[] = [];
     let atWindow = -1;
     let atStats = -1;
-    const head = `(SELECT max(rid) FROM ${l.docs}) AS mx, (SELECT min(rid) FROM ${l.docs}) AS mn${rankFloor ? `, ${this.rankFloorSql()} AS rf` : ''}`;
-    const headNulls = rankFloor ? 'NULL, NULL, NULL, NULL' : 'NULL, NULL, NULL';
+    const metaCol = (k: string) => `(SELECT value FROM ${l.meta} WHERE key = '${k}') AS m_${k}`;
+    const extra = [...(withMeta ? META_KEYS.map(metaCol) : []), ...(rankFloor ? [`${this.rankFloorSql()} AS rf`] : [])];
+    const head = [`(SELECT max(rid) FROM ${l.docs}) AS mx, (SELECT min(rid) FROM ${l.docs}) AS mn`, ...extra].join(
+      ', ',
+    );
+    const headNulls = ['NULL, NULL, NULL', ...extra.map(() => 'NULL')].join(', ');
     if (needWindow) {
       let wsql: string;
       if (windowFacets) {
@@ -1195,7 +1201,11 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
       const belowFloor = rankFloor && complete && n > 0 && Number(head.r) <= Number(head.rf ?? 0);
       return { total, totalExact, facets, facetsExact, complete, belowFloor };
     };
-    return { m, hasRange, windowSql, wp, statements, read };
+    const meta = (res: SqlResult[]): Map<string, unknown> | null => {
+      const h = withMeta && atWindow >= 0 ? res[atWindow]!.rows.find((x) => x.k === 'n') : undefined;
+      return h ? new Map(META_KEYS.map((k) => [k, h[`m_${k}`]])) : null;
+    };
+    return { m, hasRange, windowSql, wp, statements, read, meta, hasHeader: withMeta && atWindow >= 0 };
   }
 
   /** Builds the statements of one search and a reader for their results. */
@@ -1204,9 +1214,8 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
     const stmts: SqlStatement[] = [];
     const hasText = exp.alts.length > 0;
 
-    // 1. meta: data version, document count.
-    stmts.push({ sql: `SELECT key, value FROM ${l.meta} WHERE key IN ('version', 'docs', 'facets_at')` });
-
+    // 1. meta (data version, document count, facets_at): three scalar columns of the main window statement's header
+    //    row, or a statement of its own when there is no window statement (one statement fewer per search).
     // 2. window: count, id range, facets. Disjunctive facets get their own window under relaxed filters (same trip).
     const disjunctive = ctx.disjunctive;
     // Text queries under rankWindow also read the window floor, to tell whether a narrow query has older matches.
@@ -1216,8 +1225,16 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
       exp,
       ctx.facetFields.filter((f) => !disjunctive.includes(f)),
       rankWindowed,
+      true,
     );
     const { m, hasRange, windowSql, wp } = main;
+    let atMeta = -1;
+    if (!main.hasHeader) {
+      atMeta = stmts.length;
+      stmts.push({
+        sql: `SELECT key, value FROM ${l.meta} WHERE key IN (${META_KEYS.map((k) => `'${k}'`).join(', ')})`,
+      });
+    }
     const parts: Array<{ part: WindowPart; at: number }> = [{ part: main, at: stmts.length }];
     stmts.push(...main.statements);
     for (const f of disjunctive) {
@@ -1295,7 +1312,10 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
     stmts.push({ sql: hitsSql, params: hp });
 
     const read = (res: SqlResult[]): PlanResult => {
-      const meta = new Map(res[0]!.rows.map((x) => [String(x.key), x.value]));
+      const meta =
+        atMeta >= 0
+          ? new Map(res[atMeta]!.rows.map((x) => [String(x.key), x.value]))
+          : main.meta(res.slice(parts[0]!.at, parts[0]!.at + main.statements.length))!;
       if (meta.get('facets_at') != null) this.statsKnown = true;
       this.lastDocs = Number(meta.get('docs') ?? 0);
       const windows = parts.map(({ part, at: i }) => part.read(res.slice(i, i + part.statements.length), meta));
@@ -1656,6 +1676,9 @@ const COMPOUND_MAX = 4;
 /** `_meta` key of the stored rank-window boundary for a window of `n` documents. */
 const rankFloorKey = (n: number) => `rank_floor:${n}`;
 
+/** `_meta` keys every search reads. */
+const META_KEYS = ['version', 'docs', 'facets_at'] as const;
+
 /** Pseudo field name for geohash cell tokens. */
 const GEO_FIELD = '_geo';
 
@@ -1712,6 +1735,10 @@ interface WindowPart {
   wp: unknown[];
   statements: SqlStatement[];
   read: (res: SqlResult[], meta: Map<string, unknown>) => WindowResult;
+  /** The search meta from the window's header row (read `withMeta`), or null when there is no window statement. */
+  meta: (res: SqlResult[]) => Map<string, unknown> | null;
+  /** The window statement exists and carries the search meta. */
+  hasHeader: boolean;
 }
 
 interface PlanResult {
