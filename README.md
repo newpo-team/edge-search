@@ -124,7 +124,7 @@ one shard of the split measured alone.
 
 ## Documentation
 
-- [API reference](docs/api.md) · [Ranking boosts & geo](docs/ranking.md) · [Architecture](docs/architecture.md) · [Scaling guide](docs/scaling.md) ·
+- [Releasing & internal consumers](docs/releasing.md) · [API reference](docs/api.md) · [Ranking boosts & geo](docs/ranking.md) · [Architecture](docs/architecture.md) · [Scaling guide](docs/scaling.md) ·
   [Cost guide](docs/costs.md) · [Sharding](docs/sharding.md) · [Search Worker](docs/worker.md)
 - [Benchmarks](docs/benchmarks.md) · [Relevance](docs/relevance.md) ·
   [FTS5 in Durable Objects](docs/durable-objects.md) · [Limitations](docs/limitations.md) ·

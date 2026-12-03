@@ -17,7 +17,8 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "relevance": "tsx bench/relevance/run.ts",
-    "check": "pnpm typecheck && pnpm lint && pnpm format:check && pnpm test"
+    "check": "pnpm typecheck && pnpm lint && pnpm format:check && pnpm test",
+    "release:pack": "bash scripts/release-pack.sh"
   },
   "devDependencies": {
     "@cloudflare/vitest-pool-workers": "0.23.0",
