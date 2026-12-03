@@ -88,4 +88,4 @@ await idx.snapshot()                                          // memory backend:
 1. Now: interface + `memory` backend, used by the directory sites (~/dev/directory, branch `cf-rewrite`).
 2. Next: `sqlite` backend on D1 + benchmark with a few million synthetic docs (latency p50/p95, rows read, cost).
 3. Then: `sharded` + `vector` add-on; `segments` only when a product needs 100M+.
-4. Adopt in Lovely Router (/models, /tools, docs search), Cashflowing (site lookup), others.
+4. Adopt in more applications (catalogue search, tool directories, site lookup).

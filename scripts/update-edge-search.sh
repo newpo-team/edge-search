@@ -38,7 +38,7 @@ if [ -d "$src" ]; then
   [ -f "$src/SHA256SUMS" ] && cp "$src/SHA256SUMS" "$stage"/
 else
   version=${src#v}
-  gh release download "v$version" -R newpo-team/edge-search -p 'edge-search-*.tgz' -p SHA256SUMS -D "$stage"
+  gh release download "v$version" -R "${EDGE_SEARCH_REPO:?set EDGE_SEARCH_REPO=owner/repo to download a release}" -p 'edge-search-*.tgz' -p SHA256SUMS -D "$stage"
 fi
 (cd "$stage" && { [ -f SHA256SUMS ] && sha256sum -c --quiet SHA256SUMS; true; })
 ls "$stage"/edge-search-core-*.tgz >/dev/null
