@@ -47,7 +47,32 @@ export {
   paging,
   type Paging,
 } from './request.js';
-export { gunzip, gunzipText, gzip, readNdjson } from './compress.js';
+export {
+  bytesStream,
+  concat,
+  DEFAULT_MAX_LINE,
+  gunzip,
+  gunzipStream,
+  gunzipText,
+  gzip,
+  gzipStream,
+  limitBytes,
+  ndjsonStream,
+  readBounded,
+  readLines,
+  readNdjson,
+  type LineOptions,
+} from './compress.js';
+export {
+  BlobWriter,
+  blobStream,
+  DEFAULT_PART_SIZE,
+  MIN_PART_SIZE,
+  putStream,
+  readNdjsonObject,
+  type PutStreamOptions,
+  type PutStreamResult,
+} from './blob.js';
 export {
   boostMultiplier,
   checkNear,

@@ -294,17 +294,32 @@ export interface SearchIndex<D extends Doc = Doc> {
   snapshot?(): Promise<string | null>;
 }
 
-/** The slice of an R2 bucket binding the library uses (an `R2Bucket` satisfies it; tests use a Map-backed fake). */
+/** Metadata stored with a blob. */
+export interface BlobPutOptions {
+  httpMetadata?: { contentType?: string; contentEncoding?: string };
+  customMetadata?: Record<string, string>;
+}
+
+/** An R2 multipart upload (every part but the last must have the same size, ≥ 5 MiB). */
+export interface BlobMultipartUpload {
+  uploadPart(partNumber: number, data: Uint8Array): Promise<{ partNumber: number; etag: string }>;
+  complete(parts: Array<{ partNumber: number; etag: string }>): Promise<unknown>;
+  abort?(): Promise<void>;
+}
+
+/**
+ * The slice of an R2 bucket binding the library uses (an `R2Bucket` satisfies it; tests use a Map-backed fake).
+ * Large objects are read through `body` (a stream) and written through `createMultipartUpload`; a store without
+ * them is read / written in one buffer (fine for tests, not for large data in a Worker).
+ */
 export interface BlobStore {
   get(key: string): Promise<{ arrayBuffer(): Promise<ArrayBuffer>; body?: ReadableStream } | null>;
   put(
     key: string,
     value: ArrayBuffer | ArrayBufferView | string | ReadableStream,
-    options?: {
-      httpMetadata?: { contentType?: string; contentEncoding?: string };
-      customMetadata?: Record<string, string>;
-    },
+    options?: BlobPutOptions,
   ): Promise<unknown>;
+  createMultipartUpload?(key: string, options?: BlobPutOptions): Promise<BlobMultipartUpload>;
   list?(options?: { prefix?: string; cursor?: string; limit?: number }): Promise<{
     objects: Array<{ key: string; size: number }>;
     truncated: boolean;
