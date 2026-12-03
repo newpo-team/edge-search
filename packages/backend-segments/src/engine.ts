@@ -25,6 +25,7 @@
  */
 import { compareValues, distanceKm, type NearFilter, type NormalizedFilter, type SortKey } from '@edge-search/core';
 import { ZONE } from './format.js';
+import { TinyQueue } from './tinyqueue.js';
 import type { DeleteCursor, RowView, SegmentReader, TermCursor } from './segment.js';
 
 export interface Clause {
@@ -120,31 +121,28 @@ export function makeCompare(rank: EngineOptions['rank'], sort: readonly SortKey[
   };
 }
 
-/** Bounded sorted list of the best entries. */
+/** Bounded top-k: a heap with the worst kept entry on top (tinyqueue port). */
 class TopK {
-  readonly items: Entry[] = [];
+  private readonly heap: TinyQueue<Entry>;
   constructor(
     readonly k: number,
     readonly cmp: (a: Entry, b: Entry) => number,
-  ) {}
+  ) {
+    this.heap = new TinyQueue<Entry>([], (a, b) => cmp(b, a));
+  }
   get full(): boolean {
-    return this.items.length >= this.k;
+    return this.heap.length >= this.k;
   }
   worst(): Entry | undefined {
-    return this.items[this.items.length - 1];
+    return this.heap.peek();
   }
   offer(e: Entry): void {
-    const it = this.items;
-    if (it.length >= this.k && this.cmp(e, it[it.length - 1]!) >= 0) return;
-    let lo = 0;
-    let hi = it.length;
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1;
-      if (this.cmp(it[mid]!, e) <= 0) lo = mid + 1;
-      else hi = mid;
-    }
-    it.splice(lo, 0, e);
-    if (it.length > this.k) it.pop();
+    if (this.heap.length < this.k) this.heap.push(e);
+    else if (this.cmp(e, this.heap.peek()!) < 0) this.heap.replaceTop(e);
+  }
+  /** The kept entries, best first. */
+  sorted(): Entry[] {
+    return [...this.heap.data].sort(this.cmp);
   }
 }
 
@@ -215,7 +213,7 @@ export async function runEngine(plans: SegPlan[], o: EngineOptions): Promise<Eng
   const cmp = makeCompare(o.rank, o.needs.sort);
   const top = new TopK(o.k, cmp);
   const segs = await Promise.all(plans.map((p) => runSegment(p, o, top, cmp)));
-  return { top: top.items, segs };
+  return { top: top.sorted(), segs };
 }
 
 async function runSegment(
