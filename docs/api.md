@@ -230,7 +230,7 @@ import { nodeDriver } from '@edge-search/sqlite/node'; // tests / offline builds
 const ix = new SqliteIndex({ driver: d1Driver(env.DB), name: 'jobs', schema, ...options });
 await ix.ready();           // create / migrate tables (called implicitly)
 await ix.refreshTerms();    // typo vocabulary (cron)
-await ix.refreshStats();    // whole-index facet counts (cron)
+await ix.refreshStats();    // whole-index facet counts + the rowid density histogram for estimated totals (cron)
 await ix.stats();           // { docs, version, bytes, terms, facetsAt, termsAt }
 await ix.reindex();         // re-tokenize from stored bodies
 for await (const page of ix.export()) …  // all stored documents
