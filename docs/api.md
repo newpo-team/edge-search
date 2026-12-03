@@ -10,7 +10,7 @@ reference).
 - [Query syntax](#query-syntax)
 - [Filters](#filters)
 - [SearchResponse](#searchresponse)
-- [Backends](#backends): [memory](#edge-searchmemory) · [sqlite](#edge-searchsqlite) · [sharded](#edge-searchsharded) ·
+- [Backends](#backends): [memory](#edge-searchmemory) · [sqlite](#edge-searchsqlite) · [sharded](#edge-searchsharded) · [segments](#edge-searchsegments) ·
   [worker](#edge-searchworker) · [hybrid](#edge-searchhybrid)
 - [Text helpers](#text-helpers)
 - [Errors](#errors)
@@ -305,6 +305,42 @@ await compareSearches(old, next, [{ q: 'nurse', facets: ['state'] }], { topN: 20
 A `SearchIndex` over two copies (any backends: one shard, or a whole sharded layout when resharding). In `dual` mode
 a write that fails on the secondary side throws after the read side was written (`onSecondaryError: (e, op) => …`
 records it and lets the call succeed instead; reconcile repairs).
+
+### `@edge-search/segments`
+
+```ts
+import { r2Store, SegmentsIndex, SharedPageCache, memoryStore, handleStoreRequest } from '@edge-search/segments';
+import { buildSegments, fsStore, httpStore } from '@edge-search/segments/node'; // offline builds (Node)
+
+const shared = new SharedPageCache(16 << 20); // per isolate
+const ix = new SegmentsIndex({
+  store: r2Store(env.BUCKET),
+  name: 'jobs',
+  schema,
+  pages: { budget: 16 << 20, shared, cache: caches.default, waitUntil: (p) => ctx.waitUntil(p) },
+});
+await ix.search({ q: 'nurse', facets: ['state'] }); // meta: gets, bytesRead, cacheHits, peakBytes, segments, …
+await ix.upsert(docs); // ≤ maxWriteDocs: one new segment + tombstones, atomic manifest switch
+await ix.remove(ids);
+await ix.compact({ maxDocs: 200_000 }); // tiered merges (larger ones: CLI)
+await ix.gc({ keep: 3, graceMs: 3_600_000 });
+await ix.attach(await buildSegments(ndjsonDocs, { schema, store, prefix: 'jobs' })); // offline segments
+await ix.exportPage(0, 1000); // resumable scan in stamp order
+```
+
+| Option                                    | Default         | Meaning                                                                                   |
+| ----------------------------------------- | --------------- | ----------------------------------------------------------------------------------------- |
+| `store`                                   | —               | `r2Store(bucket)`, `memoryStore()`, `fsStore(dir)` / `httpStore({ url, token })` (Node)   |
+| `prefix`                                  | name            | key prefix of the index in the store                                                      |
+| `pages`                                   | 64 KiB / 16 MiB | `pageSize`, `budget` (pages one query holds), `maxGet`, `shared` LRU, `cache` (Cache API) |
+| `window` / `countLimit`                   | 1000 / 10k      | facet / exact-count limits (totals, split across segments)                                |
+| `sortScanLimit`                           | 20k             | sorted queries without a zone-map bound scan at most this many matches                    |
+| `rankWindow`                              | 0 (off)         | rank only the newest N documents (broad queries on huge corpora)                          |
+| `minPrefixLength` / `maxPrefixExpansions` | 3 / 50          | prefix completion                                                                         |
+| `maxWriteDocs`                            | 10,000          | documents per `upsert` call                                                               |
+| `manifestTtlMs`                           | 2000            | how long a loaded manifest is reused                                                      |
+
+CLI: `es-segments build | attach | compact | merge | gc | info` (see [segments-design.md](segments-design.md)).
 
 ### `@edge-search/worker`
 
