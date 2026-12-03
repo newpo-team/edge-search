@@ -13,7 +13,7 @@ done
 
 rm -rf packs && mkdir packs
 pnpm build
-for d in core backend-memory backend-sqlite backend-sharded; do
+for d in core backend-memory backend-sqlite backend-sharded hybrid; do
   (cd "packages/$d" && pnpm pack --pack-destination ../../packs >/dev/null)
 done
 (cd packs && sha256sum *.tgz > SHA256SUMS && ls -l)
