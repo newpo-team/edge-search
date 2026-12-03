@@ -746,11 +746,18 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
     // otherwise keep the window's order (approximate: the most recent matches, sorted).
     let sortExact = true;
     if (out.needsBroadSort) {
-      // Cheapest first: walk the first sort key's index (stops once the page is provably complete), else sort every
-      // match, else (too many matches) keep the window's order.
+      // Cheapest first: nearest-first rings for a distance sort, or a walk of the first sort key's index (both stop
+      // once the page is provably complete), else sort every match, else (too many matches) keep the window's order.
+      // (Collapse fetches its candidates with the full sort.)
+      const ring =
+        ctx.near && ctx.sort[0]!.field === DISTANCE && !ctx.collapse
+          ? await this.ringSort(ctx, exp, out.total, run)
+          : null;
       const walk =
-        out.total <= this.opts.sortScanLimit && !ctx.collapse ? this.walkSortPlan(ctx, exp, out.total, out.docs) : null;
-      const walked = walk ? walk.read(await run(walk.statements)) : null;
+        !ring && out.total <= this.opts.sortScanLimit && !ctx.collapse
+          ? this.walkSortPlan(ctx, exp, out.total, out.docs)
+          : null;
+      const walked = ring ?? (walk ? walk.read(await run(walk.statements)) : null);
       if (walked) out = { ...out, ...walked };
       else if (out.total <= this.opts.sortScanLimit) {
         const broad = this.broadSortPlan(ctx, exp);
@@ -1348,6 +1355,34 @@ export class SqliteIndex<D extends Doc = Doc> implements SearchIndex<D> {
       };
     };
     return { statements: stmts, read };
+  }
+
+  /**
+   * Exact nearest-first sort for broad `near` queries: sorts only the matches within a smaller circle whose area is
+   * expected to hold ≈ 3 × the page (from the estimated match count over the whole radius, assuming even density;
+   * a cursor page starts the circle at the cursor's distance), with the geohash cell pre-filter of that smaller
+   * circle. A full page from it is exact — everything outside is farther. A short page widens the circle once (×4
+   * area); after that (or when the circle would be the whole radius) null: the caller sorts every match.
+   */
+  private async ringSort(
+    ctx: QueryCtx,
+    exp: Expansion,
+    total: number,
+    run: (s: SqlStatement[]) => Promise<SqlResult[]>,
+  ): Promise<Partial<PlanResult> | null> {
+    const near = ctx.near!;
+    const full2 = near.radiusKm * near.radiusKm;
+    const need = (ctx.after ? 0 : ctx.offset) + ctx.limit + 1;
+    const from2 = ctx.after ? Math.max(0, Number(ctx.after.v?.[0] ?? 0)) : 0; // cursor: squared distance
+    let frac = (3 * need) / Math.max(1, total);
+    for (let attempt = 0; attempt < 2; attempt++, frac *= 4) {
+      const r2 = from2 + frac * full2;
+      if (r2 >= full2) return null;
+      const plan = this.broadSortPlan({ ...ctx, near: { ...near, radiusKm: Math.sqrt(r2) } }, exp);
+      const r = plan.read(await run(plan.statements));
+      if (r.hasMore) return r; // limit + 1 hits within the smaller circle: the page is complete
+    }
+    return null;
   }
 
   /**

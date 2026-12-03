@@ -2,7 +2,7 @@
 // returns — pages, cursor walks, ties, NULL keys, two keys, ascending and descending — and read fewer rows.
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
-import type { SearchRequest, SortKey } from '@edge-search/core';
+import { distanceKm, type SearchRequest, type SortKey } from '@edge-search/core';
 import { SqliteIndex } from '../src/index.js';
 import { nodeDriver } from '../src/node.js';
 
@@ -111,4 +111,60 @@ describe('sqlite exact sort of broad queries', () => {
   it('used the index walk', () => {
     expect(plans.walk).toBeGreaterThan(50);
   });
+});
+
+describe('sqlite nearest-first sort of broad near queries', () => {
+  type Place = { id: string; text: string; kind: string; lat: number; lng: number };
+  // a dense city (clustered points, duplicates) plus a sparse ring around it
+  const places: Place[] = Array.from({ length: 4000 }, (_, i) => {
+    const a = (i * 2.399963) % (2 * Math.PI);
+    const r = i % 5 === 0 ? 0.3 + ((i * 7) % 100) / 100 : ((i * 13) % 1000) / 4000; // degrees
+    return {
+      id: `p${i}`,
+      text: i % 2 ? 'cafe' : 'bakery',
+      kind: i % 3 ? 'shop' : 'stand',
+      lat: Math.round((40 + r * Math.sin(a)) * 1e4) / 1e4,
+      lng: Math.round((-74 + r * Math.cos(a)) * 1e4) / 1e4,
+    };
+  });
+  const node = nodeDriver(new DatabaseSync(':memory:'));
+  let rings = 0;
+  const ix = new SqliteIndex<Place>({
+    driver: {
+      kind: 'node',
+      batch: (st) => {
+        rings += st.filter((x) => x.sql.includes('d.rid IN (SELECT rowid') && !x.sql.includes('<= 14400')).length;
+        return node.batch(st);
+      },
+    },
+    name: 'g',
+    schema: { id: 'id', fields: { text: {} }, filterable: ['kind'], geo: { lat: 'lat', lng: 'lng' } },
+    window: 50,
+  });
+  const ready = ix.upsert(places);
+  const near = { lat: 40, lng: -74, radiusKm: 120 };
+  const expectedIds = (match: (p: Place) => boolean) =>
+    places
+      .map((p, i) => ({ p, i, d: distanceKm(near, p.lat, p.lng) }))
+      .filter((x) => match(x.p) && x.d <= near.radiusKm)
+      .sort((a, b) => a.d - b.d || a.i - b.i)
+      .map((x) => x.p.id);
+
+  for (const [name, req, match] of [
+    ['near only', {}, () => true],
+    ['near + text', { q: 'cafe', prefix: false }, (p: Place) => p.text === 'cafe'],
+    ['near + filter', { filters: { kind: 'stand' } }, (p: Place) => p.kind === 'stand'],
+  ] as Array<[string, SearchRequest, (p: Place) => boolean]>) {
+    it(`cursor walk and pages: ${name}`, async () => {
+      await ready;
+      const want = expectedIds(match);
+      const base = { ...req, near, sort: [{ field: '_distance' }] as SortKey[], limit: 20 };
+      const got = await walk(ix, base, 12);
+      expect(got.ids).toEqual(want.slice(0, got.ids.length));
+      expect(got.ids.length).toBe(Math.min(240, want.length));
+      const p3 = await ix.search({ ...base, page: 3 });
+      expect(p3.hits.map((h) => h.id)).toEqual(want.slice(40, 60));
+    });
+  }
+  it('used the smaller circles', () => expect(rings).toBeGreaterThan(10));
 });
