@@ -372,10 +372,23 @@ export class SegmentsIndex<D extends Doc = Doc> implements SearchIndex<D> {
     let totalExact = true;
     let facetsExact = true;
     const facetMaps = facetFields.map(() => new Map<string, number>());
+    // Segments a rankWindow cut before they were counted are extrapolated from the density of the counted ones.
+    let cnt = 0;
+    let span = 0;
+    run.segs.forEach((r, si) => {
+      if (r.counted || r.complete) {
+        cnt += r.counted;
+        span += r.complete ? segs[si]!.n : r.spanEnd + 1;
+      }
+    });
     run.segs.forEach((r, si) => {
       const seg = segs[si]!;
       let est: number;
-      if (r.complete) est = r.counted;
+      if (!r.counted && !r.complete && span > 0) {
+        totalExact = false;
+        facetsExact = false;
+        est = Math.round((cnt / span) * (seg.n - seg.meta.deleted));
+      } else if (r.complete) est = r.counted;
       else {
         totalExact = false;
         const live = seg.n - seg.meta.deleted;

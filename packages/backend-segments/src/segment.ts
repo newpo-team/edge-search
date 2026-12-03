@@ -566,12 +566,12 @@ export class TermCursor {
     const start = k > 0 ? g[k - 1]!.pos : this.l0![s]!.pos;
     const prevLast = k > 0 ? g[k - 1]!.last : s > 0 ? this.l0![s - 1]!.last : -1;
     const count = b === this.nBlocks - 1 ? this.df - b * BLOCK : BLOCK;
-    // Sequential walks read ahead (the reader's per-query readahead), so a long list costs a few large GETs instead of
-    // one GET per page.
+    // Sequential walks of text terms read ahead (the reader's per-query readahead), so a long list costs a few large
+    // GETs instead of one GET per page. Keyword / trie lists are mostly probed sparsely and do not read ahead.
     const pages = this.seg.pages;
     this.seq = start >= this.lastEnd && this.lastEnd >= 0 ? this.seq + 1 : 0;
     this.lastEnd = end;
-    if (this.seq >= 2 && pages.readahead > pages.pageSize) {
+    if (this.text && this.seq >= 2 && pages.readahead > pages.pageSize) {
       const dataEnd = this.e.off + this.e.len;
       const from = dataBase + start;
       if (from >= this.aheadTo - pages.pageSize) {
