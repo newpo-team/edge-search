@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import {
   BlobWriter,
   bytesStream,
-  concat,
   gunzip,
   limitBytes,
   ndjsonStream,
