@@ -91,7 +91,7 @@ if (has('maintain')) {
 }
 
 if (has('stats') || has('queries')) {
-  const { data } = await call(`/stats?layout=${layout}`);
+  const { data } = await call(`/stats?layout=${layout}${has('geo') ? '&geo=1' : ''}`);
   out.stats = data;
 }
 
