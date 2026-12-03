@@ -247,7 +247,7 @@ for await (const page of ix.export()) …  // all stored documents
 | `sortScanLimit`                              | 20000             | Broad sorted queries are exact up to this many (estimated) matches (index walk on the first key when it has an index); above, sorted within the window. |
 | `rankWindow`                                 | 0 (off)           | Rank broad queries only among the most recent N documents (bounds latency on very large shards; see below).                                             |
 | `batchBytes` / `batchDocs` / `chunksPerTrip` | 256 KiB / 500 / 4 | Write batching (one JSON parameter per statement; D1 allows 2 MB per value).                                                                            |
-| `firstLetterTypos`                           | true              | Correct a typo in the first letter when nothing with the right first letter fits (+1 round trip for those).                                             |
+| `firstLetterTypos`                           | true              | Correct a typo in the first letter (words of ≥ 5 letters; a correction with the typed first letter wins ties on edits).                                 |
 | `onSchemaChange`                             | `'throw'`         | `'reindex'` re-tokenizes every document when text / filterable fields change.                                                                           |
 
 **`rankWindow`** counts documents: its boundary is the rowid of the N-th most recent document, stored by
@@ -330,8 +330,9 @@ test embedder), `weightedRrf`, `translateFilters`, `vectorMetadata`, `WORKERS_AI
 the default analyzer. Rules: Unicode letters/digits form words; lower-cased, accents stripped (NFKD); Chinese, Japanese,
 Thai, Lao, Khmer and Myanmar runs are segmented with `Intl.Segmenter` (`cjk: 'bigrams'` for overlapping pairs
 instead); a short English stop-word list (`DEFAULT_STOP_WORDS`, `stopWords: false` keeps all); light plural stemming
-(`stemming: false` turns it off). Also exported: `normalize`, `stem`, `boundedDistance`, `typoBudget`,
-`bestCorrection`, `surfaceForm`, `highlight`, `parseQuery`, `normalizeFilters`, `encodeCursor` / `decodeCursor`,
+(`stemming: false` turns it off, `stemming: 'porter'` uses the Porter stemmer — see relevance.md before choosing it).
+Also exported: `normalize`, `stem`, `porterStem`, `boundedDistance`, `typoBudget`, `bestCorrection`, `fuzzyTerms`
+(every term of a sorted vocabulary within n edits), `deleteKeys` (SymSpell delete keys), `surfaceForm`, `highlight`, `parseQuery`, `normalizeFilters`, `encodeCursor` / `decodeCursor`,
 `mergeFacets`, `reciprocalRankFusion`, `shardOf`, `hash53`, `gzip` / `gunzip`, `readNdjson`.
 
 ## Errors

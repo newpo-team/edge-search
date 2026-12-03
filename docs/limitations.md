@@ -4,13 +4,14 @@ Known limits and trade-offs, by backend. Most are deliberate — each one keeps 
 
 ## All backends
 
-- **Language support**: one analyzer per index. Stop words and stemming are English (light plural folding only — no
-  Porter stemming, so `running` ≠ `run`). Other languages work with `stopWords: false, stemming: false`; scripts
+- **Language support**: one analyzer per index. Stop words and stemming are English (light plural folding by default,
+  so `running` ≠ `run`; `stemming: 'porter'` conflates them, at a relevance cost on our judged sets). Other languages work with `stopWords: false, stemming: false`; scripts
   without spaces are segmented with `Intl.Segmenter` (dictionary quality varies; `cjk: 'bigrams'` trades index size for
   recall). Words like `C++`, `C#`, `.NET` lose their symbols (`c`, `net`) — add synonyms or a normalized keyword field.
-- **Typos**: ≤ 2 edits; words under 4 letters are never corrected. A typo in the first letter is corrected only in
-  words of ≥ 5 letters, only when no word with the right first letter is within reach, and only when the first-letter
-  edit is a single substitution, deletion, insertion or swap of the first two letters (`xyftware` is not found).
+- **Typos**: ≤ 2 edits (1 for words of 4–7 letters); words under 4 letters are never corrected. A typo in the first
+  letter is corrected only in words of ≥ 5 letters, and a correction with the typed first letter wins ties on edits.
+  "Did you mean" is built from index terms: with `stemming: 'porter'` it can show a stem (`engin`), and typo budgets
+  apply to stems.
 - **Synonyms**: single-word ↔ single-word, applied at query time.
 - **Phrases** in arrays: array values are joined, so a phrase can match across two adjacent values.
 - **Sorting** compares strings by code unit (case-sensitive); store a lower-cased copy for case-insensitive order.
@@ -24,7 +25,8 @@ Known limits and trade-offs, by backend. Most are deliberate — each one keeps 
   Snapshot loads and saves stream (format v3), so the index itself is the budget, not ~2× it; the source documents
   are held while a snapshot is rebuilt from them. See [architecture.md](architecture.md#memory-budget).
 - A v2 snapshot (written by 0.2 and earlier) is still loaded the old, buffered way until it is rewritten (next version).
-- Typo expansion scans the vocabulary linearly: 1–10 ms queries at 10–50k long documents.
+- Typo expansion walks the sorted vocabulary (an implicit trie): ≈ 1 ms per misspelled word at 50k terms, ≈ 6 ms at
+  500k.
 - Writes rebuild the whole index on the next search — batch them; publish by bumping the data version.
 
 ## sqlite (D1 / Durable Object)
@@ -53,7 +55,10 @@ Known limits and trade-offs, by backend. Most are deliberate — each one keeps 
   beyond that, counts and totals are lower bounds (`collapseExact: false`).
 - **Typo correction needs `refreshTerms()`** for best results (otherwise it scans the live vocabulary, bounded at 20k
   terms per letter, and cannot correct a substituted or dropped first letter); new words are corrected after the next
-  refresh. Since the second vocabulary key, `refreshTerms()` writes ≈ 2 rows per kept term (was 1).
+  refresh. The delete keys cost ≈ 25 rows written per new vocabulary term (once; unchanged terms write nothing) and
+  ≈ 0.7 KB of storage per term (34 MB at 50k terms; the vocabulary table itself is ≈ 23 B per term). A first refresh
+  of a large vocabulary takes a while (50k terms: ≈ 1 minute on local D1); it is resumable — terms already keyed are
+  skipped by the next call.
 - **D1 limits** apply per statement: 30 s, 2 MB per bound value, 100 KB of SQL. The backend's write chunks and
   maintenance jobs are sized for them.
 

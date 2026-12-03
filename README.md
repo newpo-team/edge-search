@@ -14,7 +14,7 @@ query runs in your Worker, and an idle index costs only storage.
   in each response.
 - **Production pieces included**: a deployable search Worker with API keys, service-binding RPC, R2-staged bulk
   ingestion through Queues, R2 exports/backups and a maintenance cron.
-- TypeScript, strict types, zero runtime dependencies, MIT.
+- TypeScript, strict types, one 2 KB runtime dependency (`stemmer`, opt-in Porter stemming), MIT.
 
 | Package                                            | What                                                                              |
 | -------------------------------------------------- | --------------------------------------------------------------------------------- |
@@ -135,6 +135,23 @@ one shard of the split measured alone.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). `pnpm check` runs type checks, lint, format check and the unit tests;
 `pnpm test:workers` runs the integration tests in Miniflare. Security issues: [SECURITY.md](SECURITY.md).
+
+## Third-party code
+
+edge-search reuses proven open-source work instead of re-implementing it (details and licence texts in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)):
+
+| What                                   | From                                                                             | Licence             | How                                                                     |
+| -------------------------------------- | -------------------------------------------------------------------------------- | ------------------- | ----------------------------------------------------------------------- |
+| typo candidates, memory backend        | [MiniSearch](https://github.com/lucaong/minisearch) `fuzzySearch`                | MIT                 | adapted (`core/src/fuzzy.ts`): runs over a sorted array, swaps = 1 edit |
+| typo candidates, sqlite backend        | [SymSpell](https://github.com/wolfgarbe/SymSpell) symmetric deletes              | MIT                 | algorithm (delete keys in a table)                                      |
+| Porter stemming (`stemming: 'porter'`) | [stemmer](https://github.com/words/stemmer)                                      | MIT                 | dependency                                                              |
+| document → shard hash                  | [cyrb53](https://github.com/bryc/code/blob/master/jshash/experimental/cyrb53.js) | public domain / MIT | copied (`core/src/hash.ts`)                                             |
+
+Evaluated and not used: MiniSearch's `SearchableMap` as a dependency (a radix tree: +15 MB per 50k terms, no swaps),
+mnemonist's SymSpell (≈ 185 MB in memory at 50k terms) and BK-tree (3× slower than a scan), fastest-levenshtein (no
+swaps), Snowball stemmers (≈ 330 KB), larger stop-word lists (no relevance change). Numbers in
+[architecture.md](docs/architecture.md#typo-candidates).
 
 ## License
 
