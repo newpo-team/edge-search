@@ -36,3 +36,19 @@ runContract(
   },
   { insertionOrder: false, globalStats: false },
 );
+
+runContract(
+  'segments on R2',
+  async (s, docs) => {
+    const { r2Store, SegmentsIndex } = await import('@edge-search/segments');
+    const ix = new SegmentsIndex<Product>({
+      store: r2Store(E.DATA as never),
+      name: `seg${++n}`,
+      schema: s,
+      pages: { pageSize: 4096 },
+    });
+    await ix.upsert(docs);
+    return ix;
+  },
+  { insertionOrder: false },
+);

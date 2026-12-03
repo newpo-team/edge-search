@@ -10,7 +10,8 @@
       "@edge-search/memory": ["../backend-memory/src/index.ts"],
       "@edge-search/sqlite": ["../backend-sqlite/src/index.ts"],
       "@edge-search/sharded": ["../backend-sharded/src/index.ts"],
-      "@edge-search/hybrid": ["../hybrid/src/index.ts"]
+      "@edge-search/hybrid": ["../hybrid/src/index.ts"],
+      "@edge-search/segments": ["../backend-segments/src/index.ts"]
     }
   },
   "include": ["src", "test"]

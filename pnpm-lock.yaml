@@ -149,6 +149,9 @@ importers:
       '@edge-search/memory':
         specifier: workspace:^
         version: link:../backend-memory
+      '@edge-search/segments':
+        specifier: workspace:^
+        version: link:../backend-segments
       '@edge-search/sharded':
         specifier: workspace:^
         version: link:../backend-sharded
