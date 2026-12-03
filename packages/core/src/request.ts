@@ -5,6 +5,7 @@
  */
 import { SearchError } from './errors.js';
 import type { ResolvedSchema } from './schema.js';
+import type { NormalizedFilter } from './filters.js';
 import type { SearchRequest, SortKey } from './types.js';
 
 export const DEFAULT_LIMIT = 20;
@@ -48,6 +49,30 @@ export function checkFacets(schema: ResolvedSchema, facets: readonly string[] | 
   for (const f of out) if (!schema.facets.has(f)) throw new SearchError('not_facetable', `field ${f} is not a facet`);
   return out;
 }
+
+/**
+ * The facet fields of a request to count disjunctively: listed (or all, for `true`) in `disjunctiveFacets`, requested in
+ * `facets`, and carrying a filter on their own field (otherwise the normal count is already the disjunctive one).
+ * Throws when `disjunctiveFacets` names a field missing from `facets`.
+ */
+export function disjunctiveFields(
+  req: SearchRequest,
+  facets: readonly string[],
+  filters: readonly NormalizedFilter[],
+): string[] {
+  const d = req.disjunctiveFacets;
+  if (!d) return [];
+  if (d !== true && !Array.isArray(d))
+    throw new SearchError('invalid_request', 'disjunctiveFacets must be true or a list of facet fields');
+  const wanted = d === true ? facets : (d as readonly string[]);
+  for (const f of wanted)
+    if (!facets.includes(f)) throw new SearchError('invalid_request', `disjunctive facet ${f} is not in facets`);
+  return wanted.filter((f) => filters.some((x) => x.field === f));
+}
+
+/** Filters without the conditions on `field` (the filters a disjunctive facet on that field is counted under). */
+export const withoutField = (filters: readonly NormalizedFilter[], field: string): NormalizedFilter[] =>
+  filters.filter((f) => f.field !== field);
 
 /** Monotonic-ish milliseconds. */
 export const now = (): number => (typeof performance !== 'undefined' ? performance.now() : Date.now());

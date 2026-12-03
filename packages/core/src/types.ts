@@ -178,6 +178,12 @@ export interface SearchRequest {
   facets?: readonly string[];
   /** Max values returned per facet (default 30). */
   facetLimit?: number;
+  /**
+   * Disjunctive facets (multi-select filter UIs): a facet listed here is counted as if the request had no filter on
+   * that facet's own field, so the counts show what selecting another value would add. `true` = every requested facet.
+   * Facets without a filter on their own field are counted normally. Same request, same round trip.
+   */
+  disjunctiveFacets?: boolean | readonly string[];
   /** Default: relevance (score desc). Several keys = tie-breakers in order. */
   sort?: readonly SortKey[];
   /** 1-based page (default 1); clamped to the last page. Ignored when `cursor` is given. */

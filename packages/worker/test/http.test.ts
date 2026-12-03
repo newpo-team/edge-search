@@ -65,6 +65,18 @@ describe('HTTP API', () => {
     expect(notSortable.error.code).toBe('not_sortable');
   });
 
+  it('parses disjunctive facets from the query string', async () => {
+    for (const d of ['1', 'category']) {
+      const r = (await (
+        await call(`/v1/indexes/sharded/search?facets=category&filters={"category":"editor"}&disjunctiveFacets=${d}`, {
+          headers: reader,
+        })
+      ).json()) as SearchResponse;
+      expect(r.hits.map((h) => h.id)).toEqual(['descript']);
+      expect(r.facets.category).toEqual({ generator: 5, editor: 1 });
+    }
+  });
+
   it('parses near, distance sort and boost switches from the query string', async () => {
     const r = (await (
       await call('/v1/indexes/products/search?near=40.7128,-74.006,50&sort=_distance&boost=0', { headers: reader })

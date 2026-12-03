@@ -195,7 +195,12 @@ export class Engine {
   match(
     p: ParsedQuery,
     allow: Uint8Array | null,
-    o: { fuzzy: boolean; docText: (doc: number, field: number) => string },
+    o: {
+      fuzzy: boolean;
+      docText: (doc: number, field: number) => string;
+      /** Force all-words (`true`) or partial-match (`false`) semantics instead of deciding from the matches. */
+      full?: boolean;
+    },
   ): EngineMatch {
     const terms = new Set<string>();
     const prefixes: string[] = [];
@@ -245,6 +250,7 @@ export class Engine {
     }
     let full = false;
     for (const c of matched.values()) if (c === nTerms) full = true;
+    if (o.full !== undefined) full = o.full;
     const head = p.headTerms.join(' ');
     for (const [d, s] of scores) {
       const cov = (matched.get(d) ?? 0) / nTerms;

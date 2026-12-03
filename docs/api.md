@@ -78,25 +78,26 @@ interface SearchIndex<D> {
 
 ## SearchRequest
 
-| Field        | Default          | Meaning                                                                                                              |
-| ------------ | ---------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `q`          | `''`             | Query text ([syntax](#query-syntax)). Empty = every document passing the filters.                                    |
-| `filters`    | —                | `field → condition` ([filters](#filters)). Conditions on different fields are ANDed.                                 |
-| `facets`     | —                | Facet fields to count over the matched set (not just the page).                                                      |
-| `facetLimit` | 30               | Max values per facet.                                                                                                |
-| `sort`       | relevance        | `[{ field, dir?: 'asc' \| 'desc' }]`, tie-breakers in order. Nulls sort last in both directions.                     |
-| `page`       | 1                | 1-based; clamped to the last page.                                                                                   |
-| `limit`      | 20               | 1 … 1000.                                                                                                            |
-| `cursor`     | —                | From a previous response: the next page, stable under concurrent writes, at any depth.                               |
-| `fuzzy`      | true             | Typo tolerance: 1 edit for 4–7 letter words, 2 from 8 letters, none below 4; first letter must match.                |
-| `prefix`     | true             | Complete the last word (search-as-you-type). Send `false` for submitted searches — it is cheaper.                    |
-| `highlight`  | false            | `true` or `{ fields, pre, post, escapeHtml, snippetWords, ellipsis }` → `hit.highlights`.                            |
-| `matches`    | false            | `hit.matches`: field → matched index terms.                                                                          |
-| `fields`     | all              | Project `hit.doc` to these fields; `[]` returns no document.                                                         |
-| `timeoutMs`  | 5000             | Sharded: per-shard time limit (partial results after it).                                                            |
-| `hitCursors` | false            | Attach `hit.cursor` (resume after this hit) — used by the sharded backend.                                           |
-| `boost`      | schema `ranking` | Ranking boosts for this text query, or `false` for plain BM25 ([ranking.md](ranking.md)).                            |
-| `near`       | —                | `{ lat, lng, radiusKm }`: only documents within the radius (needs `schema.geo`); sort with `{ field: '_distance' }`. |
+| Field               | Default          | Meaning                                                                                                                      |
+| ------------------- | ---------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `q`                 | `''`             | Query text ([syntax](#query-syntax)). Empty = every document passing the filters.                                            |
+| `filters`           | —                | `field → condition` ([filters](#filters)). Conditions on different fields are ANDed.                                         |
+| `facets`            | —                | Facet fields to count over the matched set (not just the page).                                                              |
+| `facetLimit`        | 30               | Max values per facet.                                                                                                        |
+| `disjunctiveFacets` | —                | `true` or facet names: count those facets without the filter on their own field ([disjunctive facets](#disjunctive-facets)). |
+| `sort`              | relevance        | `[{ field, dir?: 'asc' \| 'desc' }]`, tie-breakers in order. Nulls sort last in both directions.                             |
+| `page`              | 1                | 1-based; clamped to the last page.                                                                                           |
+| `limit`             | 20               | 1 … 1000.                                                                                                                    |
+| `cursor`            | —                | From a previous response: the next page, stable under concurrent writes, at any depth.                                       |
+| `fuzzy`             | true             | Typo tolerance: 1 edit for 4–7 letter words, 2 from 8 letters, none below 4; first letter must match.                        |
+| `prefix`            | true             | Complete the last word (search-as-you-type). Send `false` for submitted searches — it is cheaper.                            |
+| `highlight`         | false            | `true` or `{ fields, pre, post, escapeHtml, snippetWords, ellipsis }` → `hit.highlights`.                                    |
+| `matches`           | false            | `hit.matches`: field → matched index terms.                                                                                  |
+| `fields`            | all              | Project `hit.doc` to these fields; `[]` returns no document.                                                                 |
+| `timeoutMs`         | 5000             | Sharded: per-shard time limit (partial results after it).                                                                    |
+| `hitCursors`        | false            | Attach `hit.cursor` (resume after this hit) — used by the sharded backend.                                                   |
+| `boost`             | schema `ranking` | Ranking boosts for this text query, or `false` for plain BM25 ([ranking.md](ranking.md)).                                    |
+| `near`              | —                | `{ lat, lng, radiusKm }`: only documents within the radius (needs `schema.geo`); sort with `{ field: '_distance' }`.         |
 
 ## Query syntax
 
@@ -126,6 +127,31 @@ filters: {
 
 A condition on a field not declared `filterable` (or `sortable` for ranges) throws `not_filterable` /
 `not_sortable` — a typo never silently matches everything. Empty value lists mean "no constraint".
+
+### Disjunctive facets
+
+Multi-select filter UIs (tick several states, see how many jobs each other state would add) need facet counts that
+ignore the facet's own filter. `disjunctiveFacets` does it in the same request:
+
+```ts
+await ix.search({
+  q: 'nurse',
+  filters: { state: { any: ['CA', 'TX'] }, employment_type: 'Full-time' },
+  facets: ['state', 'employment_type', 'company'],
+  disjunctiveFacets: ['state', 'employment_type'], // or true = every requested facet
+});
+// hits / total: every filter applies.
+// facets.state: counted under q + employment_type (not the state filter).
+// facets.employment_type: counted under q + state.  facets.company: under every filter (not disjunctive).
+```
+
+Names must also be in `facets` (`invalid_request` otherwise). A disjunctive facet without a filter on its own field is
+counted normally. Counts use the same all-words / partial-match mode as the hits. Cost: nothing extra in the memory
+backend beyond one more match pass; the sqlite backend adds one window statement per disjunctive facet that has a filter,
+in the same round trip — up to ≈ `window` × 4 rows read each (measured on D1 at 50k documents: +4.7k rows / +13 ms for a
+narrow query with one disjunctive facet, +6k rows / +23 ms with two; a relaxed query that becomes unfiltered reads the
+precomputed `refreshStats()` counts instead and can be cheaper). The worker's GET form takes
+`disjunctiveFacets=1` or `disjunctiveFacets=state,company`.
 
 ## SearchResponse
 

@@ -48,6 +48,11 @@ All packages share one version.
 
 ### Fixed
 
+- sqlite: after `refreshStats()`, an unfiltered faceted query on an index no larger than `window` returned empty facet
+  counts from the second search on (the window was skipped, but the precomputed counts were only read for indexes
+  larger than the window). Small indexes now keep counting in the window; whenever the window is skipped the
+  precomputed counts are used.
+
 - Cursor paging of boosted queries repeated (or skipped) hits across pages when the recency origin defaulted to
   "now": each page recomputed "now", so boosted scores drifted in their last digits and the cursor comparison let the
   previous page's last hits back in. Affected every backend; most visible on sharded indexes. Cursors now pin the time
@@ -56,6 +61,11 @@ All packages share one version.
   (all backends, including D1 and Durable Object SQLite) and multi-page sharded walks.
 
 ### Added
+
+- Disjunctive facets: `disjunctiveFacets: true | string[]` counts a facet without the filter on its own field (multi-select
+  filter UIs), in the same request and round trip. Memory: one more match pass; sqlite: one more window statement per
+  disjunctive facet with an active filter (measured rows read and latency in api.md); sharded: per shard, summed. Worker
+  GET: `disjunctiveFacets=1|a,b`. Contract tests on every backend.
 
 - Ranking boosts: recency decay on a date field (`exp` / `gauss` / `linear`, bounded by `weight`) and numeric field
   boosts with a modifier and a cap, multiplied with BM25. Schema defaults (`schema.ranking`) and per-request

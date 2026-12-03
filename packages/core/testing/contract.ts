@@ -164,6 +164,38 @@ export function runContract(name: string, make: Factory, caps: Capabilities = {}
       expect(await ids(b, { filters: { tags: { any: [] } } })).toHaveLength(products.length);
     });
 
+    it('counts disjunctive facets without their own filter, in the same request', async () => {
+      const b = await make(schema, products);
+      const r = await b.search({
+        filters: { category: 'editor' },
+        facets: ['category', 'tags'],
+        disjunctiveFacets: ['category'],
+      });
+      expect(r.hits.map((h) => h.id)).toEqual(['descript']);
+      if (r.facetsExact) {
+        expect(r.facets.category).toEqual({ generator: 5, editor: 1 }); // ignores category = editor
+        expect(r.facets.tags).toEqual({ Editing: 1, Transcription: 1 }); // conjunctive: under every filter
+      } else expect(Object.keys(r.facets.category!)).toEqual(['generator', 'editor']);
+      // Two disjunctive facets with text: each is counted under the query and the other facet's filter.
+      const t = await b.search({
+        q: 'video',
+        filters: { category: 'generator', tags: { any: ['Editing'] } },
+        facets: ['tags', 'category'],
+        disjunctiveFacets: true,
+      });
+      expect(t.hits.map((h) => h.id)).toEqual(['runway']);
+      expect(Object.keys(t.facets)).toEqual(['tags', 'category']);
+      if (t.facetsExact) {
+        expect(t.facets.tags).toEqual({ 'Text to Video': 3, 'AI Avatars': 2, Editing: 1 });
+        expect(t.facets.category).toEqual({ editor: 1, generator: 1 });
+      } else expect(Object.keys(t.facets.tags!)).toContain('Editing');
+      // Without a filter on its field, a disjunctive facet counts like a normal one.
+      const plain = await b.search({ q: 'video', facets: ['category'] });
+      const same = await b.search({ q: 'video', facets: ['category'], disjunctiveFacets: true });
+      expect(same.facets).toEqual(plain.facets);
+      await expect(b.search({ facets: ['tags'], disjunctiveFacets: ['category'] })).rejects.toThrow(/disjunctive/);
+    });
+
     it('sorts (nulls last), pages and clamps', async () => {
       const b = await make(schema, products);
       expect(await ids(b, { sort: [{ field: 'rank' }] })).toEqual([

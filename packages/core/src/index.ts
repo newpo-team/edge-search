@@ -37,6 +37,8 @@ export { annotate, escapeHtml, highlight, makeMatcher, termMatches, type TermMat
 export { compareMerged, mergeSorted, reciprocalRankFusion, type SourcedHit } from './merge.js';
 export {
   checkFacets,
+  disjunctiveFields,
+  withoutField,
   DISTANCE,
   checkSort,
   DEFAULT_FACET_LIMIT,

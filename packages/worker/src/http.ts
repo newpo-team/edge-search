@@ -359,6 +359,8 @@ export function searchFromQuery(p: URLSearchParams): HybridSearchRequest {
   if (p.has('facetLimit')) r.facetLimit = num('facetLimit');
   const facets = list('facets');
   if (facets) r.facets = facets;
+  const disjunctive = p.get('disjunctiveFacets');
+  if (disjunctive) r.disjunctiveFacets = ['1', 'true', 'yes'].includes(disjunctive) || list('disjunctiveFacets')!;
   const fields = p.has('fields') ? (list('fields') ?? []) : undefined;
   if (fields) r.fields = fields;
   const sort = list('sort');
