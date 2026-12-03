@@ -97,6 +97,14 @@ narrowed inside the index; the exact radius is then checked on two numeric colum
 (+4.5% for the benchmark posting), no extra rows written; a query reads roughly the candidates in the covering cells.
 Circles wider than ≈ half the globe skip the cell pre-filter.
 
+**Nearest first** (`sort: [{ field: '_distance' }]`) on a broad query (more matches than the window) sorts only the
+matches inside a smaller circle whose area should hold about three pages, estimated from the match count over the
+whole radius (a cursor page starts it at the cursor's distance), with that circle's finer cell pre-filter. A full page
+from it is exact, since everything outside is farther; a short page widens the circle once (×4 area), then falls back
+to sorting every match. Measured on a local 700k-document shard: a city with ≈ 12k postings in 40 km went from
+39.6k to 7.8k rows read (61 → 23 ms), five cursor pages from 198k to 43k rows, and a 150k-match radius that used to
+be sorted within the window only (`sortExact: false`) is now exact at ≈ 12k rows.
+
 **Distance** uses the equirectangular approximation around the query point (error < 0.5% within 500 km at mid
 latitudes) in both backends, evaluated in plain SQL arithmetic (no math extension needed on D1).
 

@@ -80,6 +80,10 @@ All packages share one version.
   ≈ 3–4 to ≈ 1–1.5 per match, and cursor pages resume the walk at the cursor's value. Local 700k-document shard:
   a 8k-match filter sorted by date 37.5k → 17.5k rows, 44 → 13 ms; five cursor pages 187k → 95k rows. Falls back to
   the full sort when the first key has no index, matches are sparse, or the page ends in NULL keys.
+- sqlite: nearest-first (`_distance`) sorts of broad `near` queries sort only the matches within a smaller circle
+  sized to hold ≈ 3 pages (cursor pages start at the cursor's distance), widening once before falling back to the full
+  sort. Exact at any match count (previously window-sorted beyond `sortScanLimit`). Local 700k-document shard: 12k
+  matches 39.6k → 7.8k rows, 61 → 23 ms; five cursor pages 198k → 43k rows.
 - **Streaming I/O everywhere in Workers** (128 MB isolates): no path reads or writes a whole object or body into
   memory any more. See the [memory budget](docs/architecture.md#memory-budget).
   - Memory snapshots use **format v3**, gzipped NDJSON streamed both ways (header, one line per document, posting
