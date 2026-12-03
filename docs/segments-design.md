@@ -97,7 +97,7 @@ benchmark job schema uses 40 bytes per document.
 
 ## Memory bound
 
-Per query: **pages** ≤ `budget` (default 8 MiB) + the pages of the reads in flight (each ≤ `maxGet`, 1 MiB);
+Per query: **pages** ≤ `budget` (default 16 MiB) + the pages of the reads in flight (each ≤ `maxGet`, 1 MiB);
 **decoded postings** ≤ 4 blocks × 1.5 KB per term cursor + L0 skip data (≤ 32 B per 8,192 postings, ≤ 64 KB for a
 16M-document segment); **candidates** ≤ the lead block per range (128 docs per lead term; 1,024 without text);
 **top-k** ≤ offset + limit (capped at 10,000; boosts: `depth`); **facets** ≤ `window` distinct values per field per

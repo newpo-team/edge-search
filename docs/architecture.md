@@ -9,7 +9,7 @@ an idle index costs storage only.
                     │
      ┌──────────────┼────────────────────────────┬──────────────────────────────┐
      ▼              ▼                            ▼                              ▼
-  memory         sqlite (FTS5)                sharded                        segments (design only)
+  memory         sqlite (FTS5)                sharded                        segments
   isolate RAM,   one D1 database or one       N sqlite shards, hash(id)      immutable index segments in
   snapshot in R2 Durable Object, ≤ 10 GB      routing, scatter-gather        R2 for 100M+ docs
 ```
@@ -238,6 +238,9 @@ weights and synonyms are query-time (no migration); text-field, filterable-field
 `SearchShard` Durable Object class (a `SqliteIndex` on the object's SQLite storage), R2 → Queue ingestion, R2 exports
 and a maintenance cron. See [worker.md](worker.md).
 
-## segments backend (not built)
+## segments backend
 
-For 100M+ documents, see [segments-design.md](segments-design.md).
+Immutable index segments in R2 for 100M+ documents: B-tree term dictionary, block-max postings, narrow doc-value
+columns with zone maps, numeric trie terms, deflate-raw stored blocks, tombstones, a versioned manifest pointer swapped
+with a conditional put. Queries read only page-aligned byte ranges through a per-query page budget, with an isolate
+LRU and the Cache API in front of R2. See [segments-design.md](segments-design.md).

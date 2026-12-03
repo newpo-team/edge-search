@@ -21,6 +21,8 @@ export class SegmentReader {
   readonly n: number;
   readonly dict: DictReader;
   private typoIndex: Promise<Record<string, [number, number]>> | null = null;
+  /** Lowest offset read ahead per column in this query (columns are walked towards offset 0). */
+  private readonly colLow = new Map<string, number>();
 
   constructor(
     readonly meta: SegmentMeta,
@@ -74,7 +76,15 @@ export class SegmentReader {
         const b = (is[is.length - 1]! + 1) * w;
         const pagesSpanned = Math.floor((b - 1) / P) - Math.floor(a / P) + 1;
         const touched = new Set(is.map((i) => Math.floor((i * w) / P))).size;
-        if (touched * 2 >= pagesSpanned) await this.pages.prefetch(key, a, b);
+        // Walks go newest first = decreasing offsets: read ahead backwards (only missing pages are fetched).
+        const ra = this.pages.readahead;
+        const low = this.colLow.get(f.obj) ?? Infinity;
+        if (ra > P && touched * 2 >= pagesSpanned && (a < low || b > low + ra * 2)) {
+          // fetch [a − ra, b] once; later walks inside it hit held pages
+          const from = Math.max(0, a - ra);
+          this.colLow.set(f.obj, from);
+          await this.pages.prefetch(key, from, b);
+        } else if (touched * 2 >= pagesSpanned) await this.pages.prefetch(key, a, b);
         else
           await Promise.all(
             [...new Set(is.map((i) => Math.floor((i * w) / P)))].map((p) =>
@@ -559,7 +569,7 @@ export class TermCursor {
     // Sequential walks read ahead (the reader's per-query readahead), so a long list costs a few large GETs instead of
     // one GET per page.
     const pages = this.seg.pages;
-    this.seq = start === this.lastEnd ? this.seq + 1 : 0;
+    this.seq = start >= this.lastEnd && this.lastEnd >= 0 ? this.seq + 1 : 0;
     this.lastEnd = end;
     if (this.seq >= 2 && pages.readahead > pages.pageSize) {
       const dataEnd = this.e.off + this.e.len;

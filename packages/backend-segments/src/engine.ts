@@ -51,7 +51,7 @@ export interface SegPlan {
   /** Range filters checked on every candidate's row (string bounds, or segments without trie terms). */
   rowRanges: RowNeeds['ranges'];
   /** Trie-indexed range filters: candidates in an edge bucket (any part) are checked on their row. */
-  edges: Array<{ r: RowNeeds['ranges'][number]; parts: TermCursor[] }>;
+  edges: Array<{ r: RowNeeds['ranges'][number]; parts: TermCursor[]; clause?: Clause }>;
   /** First local doc a hit may come from (cursor resume in doc order), and the last doc ranked (rankWindow). */
   jump: number;
   until: number;
@@ -256,6 +256,21 @@ async function runSegment(
   if (p.required.some((c) => !c.parts.length) || (o.mode === 'or' && !p.optional.some((c) => c.parts.length))) {
     res.complete = true;
     return res;
+  }
+  // A trie range clause much denser than the lead is cheaper to check on the value column than to probe term by term.
+  {
+    const cost0 = (c: Clause) => c.parts.reduce((a, t) => a + t.df, 0);
+    const others0 = p.required.filter((c) => !p.edges.some((e) => e.clause === c));
+    const leadCost = Math.min(
+      ...others0.map(cost0),
+      o.mode === 'or' ? p.optional.reduce((a, c) => a + cost0(c), 0) : Infinity,
+    );
+    for (const e of [...p.edges]) {
+      if (!e.clause || cost0(e.clause) <= 32 * leadCost) continue;
+      p.required = p.required.filter((c) => c !== e.clause);
+      p.edges = p.edges.filter((x) => x !== e);
+      p.rowRanges = [...p.rowRanges, e.r];
+    }
   }
   // Skip data of every term in one parallel round trip.
   await Promise.all(
@@ -637,7 +652,7 @@ async function runSegment(
       if (o.after && cmp(e, { ...o.after, vin: false, vnot: false, cov: 1 }) <= 0) continue;
       top.offer(e);
     }
-    if (o.rank === 'sort' && sortZone < 0) {
+    if (o.rank === 'sort') {
       sortScanned += cd.length;
       if (!counting && sortScanned >= o.sortScanLimit) {
         res.sortExact = false;

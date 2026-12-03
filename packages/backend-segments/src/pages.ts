@@ -58,7 +58,7 @@ export class SharedPageCache {
 export interface PageReaderOptions {
   /** Page size in bytes (default 64 KiB). Changing it changes the Cache API keys. */
   pageSize?: number;
-  /** Bytes of pages one query may hold at once (default 8 MiB). */
+  /** Bytes of pages one query may hold at once (default 16 MiB). */
   budget?: number;
   /** Largest single ranged GET when coalescing adjacent pages (default 1 MiB). */
   maxGet?: number;
@@ -118,7 +118,7 @@ export class PageReader {
     private readonly o: PageReaderOptions = {},
   ) {
     this.pageSize = o.pageSize ?? 64 << 10;
-    this.budget = Math.max(this.pageSize * 4, o.budget ?? 8 << 20);
+    this.budget = Math.max(this.pageSize * 4, o.budget ?? 16 << 20);
     this.maxGet = Math.max(this.pageSize, o.maxGet ?? 1 << 20);
     this.readahead = this.pageSize;
   }

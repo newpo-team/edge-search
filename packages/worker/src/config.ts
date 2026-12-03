@@ -124,7 +124,7 @@ export interface SegmentsIndexConfig extends BaseIndexConfig {
   segments?: {
     /** Page size of ranged reads (default 64 KiB). */
     pageSize?: number;
-    /** Bytes of pages one query may hold (default 8 MiB). */
+    /** Bytes of pages one query may hold (default 16 MiB). */
     budget?: number;
     /** Isolate-wide page cache in bytes (default 16 MiB; 0 = off). */
     sharedCache?: number;
