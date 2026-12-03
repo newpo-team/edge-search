@@ -18,6 +18,8 @@ import { handleHttp, type HttpContext } from './http.js';
 import { ingestObject, type QueueLike, type QueueMessage } from './ingest.js';
 import { openConfigured } from './open.js';
 import { backfillChunk, type BackfillOptions, type BackfillResult } from './vectors.js';
+import { moveStep, type MoveJobOptions, type MoveJobResult } from './move.js';
+import type { MoveOp } from '@edge-search/sqlite';
 
 export { SearchShard, type ShardSpec } from './shard.js';
 export { checkConfig } from './config.js';
@@ -32,9 +34,20 @@ export {
   listObjects,
   type BackfillMessage,
   type IngestMessage,
+  type MoveMessage,
   type QueueMessage,
 } from './ingest.js';
-export { hybridIndex, openConfigured, loadSource, type OpenedIndex } from './open.js';
+export { hybridIndex, openConfigured, loadSource, type MoveLayout, type OpenedIndex } from './open.js';
+export {
+  moveCompare,
+  moveSample,
+  moveStatus,
+  moveStep,
+  type MoveItemResult,
+  type MoveJobCursor,
+  type MoveJobOptions,
+  type MoveJobResult,
+} from './move.js';
 export {
   backfillChunk,
   writeVectorStream,
@@ -96,6 +109,10 @@ export class SearchRpc extends WorkerEntrypoint<SearchWorkerEnv> {
   async backfillVectors(index: string, o: BackfillOptions = {}): Promise<BackfillResult> {
     return backfillChunk(await openIndex(this.env, index), o);
   }
+  /** Shard moves (index config `move`): one bounded chunk of copy / reconcile / verify / prune; call again with `cursor`. */
+  async move(index: string, op: MoveOp, o: MoveJobOptions = {}): Promise<MoveJobResult> {
+    return moveStep(await openIndex(this.env, index), op, o);
+  }
   /** Hybrid indexes: Vectorize `describe()` per space. */
   async vectorStatus(index: string): Promise<Record<string, unknown>> {
     const ix = await openIndex(this.env, index);
@@ -129,6 +146,24 @@ export function createSearchWorker(config: ConfigSource): { handler: SearchWorke
       for (const m of batch.messages) {
         try {
           const body = m.body;
+          if ('move' in body) {
+            const { op, ...o } = body.move;
+            const r = await moveStep(await open(env, body.index), op, o);
+            const queue = c.queue ? (env[c.queue] as QueueLike | undefined) : undefined;
+            if (r.cursor && queue)
+              await queue.sendBatch([{ body: { index: body.index, move: { ...o, op, cursor: r.cursor } } }]);
+            else {
+              console.log('edge-search move done', body.index, op, JSON.stringify(r));
+              if (bucket)
+                await bucket.put(
+                  `moves/${body.index}/${op}-${new Date().toISOString().replace(/[:.]/g, '-')}.json`,
+                  JSON.stringify(r),
+                  { httpMetadata: { contentType: 'application/json' } },
+                );
+            }
+            m.ack();
+            continue;
+          }
           if ('backfill' in body) {
             const r = await backfillChunk(await open(env, body.index), body.backfill);
             console.log('edge-search backfill', body.index, r.docs, r.next);

@@ -16,6 +16,10 @@
  *   POST /v1/indexes/:name/vectors?space=…  NDJSON {id, values}  write supplied vectors   (admin key, hybrid)
  *   POST /v1/indexes/:name/vectors/backfill {cursor?, maxDocs?, spaces?}  embed stored docs (admin key, hybrid)
  *   GET  /v1/indexes/:name/vectors/status                   Vectorize describe() per space (admin key, hybrid)
+ *   GET  /v1/indexes/:name/move                             shard-move layout, mode and counts (admin key)
+ *   POST /v1/indexes/:name/move/:op  {cursor?, pair?, budgetMs?, pageSize?, queue?}  op = copy | reconcile | verify |
+ *        prune: one bounded chunk, returns `cursor` until done                   (admin key, see move.ts)
+ *   POST /v1/indexes/:name/move/sample {n?} · /move/compare {requests, topN?}    spot checks (admin key)
  *
  * Auth: `Authorization: Bearer <key>`. Keys come from the SEARCH_ADMIN_KEYS / SEARCH_KEYS secrets (comma-separated) and
  * SEARCH_API_KEYS (scoped keys with rate limits, see auth.ts).
@@ -38,6 +42,8 @@ import type { SearchWorkerConfig, SearchWorkerEnv } from './config.js';
 import { enqueue, exportIndex, ingestObject, listObjects, type QueueLike } from './ingest.js';
 import { currentKey, forget, openConfigured } from './open.js';
 import { backfillChunk, writeVectorStream, type BackfillOptions } from './vectors.js';
+import { moveCompare, moveSample, moveStatus, moveStep, type MoveJobOptions } from './move.js';
+import type { MoveOp } from '@edge-search/sqlite';
 import { AuthError, authenticate, authorize, canSee, rateLimit, type Operation, type Principal } from './auth.js';
 
 const STATUS: Record<string, number> = {
@@ -221,6 +227,32 @@ async function route(
     }
     if (rest === '/vectors/status' && req.method === 'GET') return json(await (await open()).hybrid!.vectorStatus());
   }
+  if (rest === '/move' || rest.startsWith('/move/')) {
+    if (rest === '/move' && req.method === 'GET') return json(await moveStatus(await open()));
+    if (req.method !== 'POST') throw new HttpError(405, 'method_not_allowed', 'use POST');
+    const op = rest.slice('/move/'.length);
+    if (op === 'sample') {
+      const o = await body<{ n?: number }>(req, maxBody(config)).catch(() => ({}) as { n?: number });
+      return json(await moveSample(await open(), o.n));
+    }
+    if (op === 'compare') {
+      const o = await body<{ requests: SearchRequest[]; topN?: number }>(req, maxBody(config));
+      return json(await moveCompare(await open(), o.requests, o.topN));
+    }
+    if (!MOVE_OPS.has(op)) throw new HttpError(404, 'not_found', 'move operations: copy, reconcile, verify, prune');
+    const o = await body<MoveJobOptions & { queue?: boolean }>(req, maxBody(config)).catch(
+      () => ({}) as MoveJobOptions & { queue?: boolean },
+    );
+    if (o.queue) {
+      const queue = config.queue ? (env[config.queue] as QueueLike | undefined) : undefined;
+      if (!queue) throw new HttpError(501, 'not_configured', 'no queue binding configured');
+      await open(); // validates the move config before anything is queued
+      const { queue: _q, ...move } = o;
+      await queue.sendBatch([{ body: { index: name, move: { ...move, op: op as MoveOp } } }]);
+      return json({ queued: true }, 202);
+    }
+    return json(await moveStep(await open(), op as MoveOp, o));
+  }
   if (rest === '/snapshot' && req.method === 'POST') {
     if (ixConfig.backend !== 'memory')
       throw new HttpError(400, 'invalid_request', 'only memory indexes have snapshots');
@@ -241,6 +273,8 @@ function bucketOf(env: SearchWorkerEnv, config: SearchWorkerConfig): BlobStore {
 
 /** A key allowed to read this index is counted as itself on a public index too; other callers search anonymously. */
 /** Routes of the `write` operation; every other route past this point is `admin`. */
+const MOVE_OPS = new Set(['copy', 'reconcile', 'verify', 'prune']);
+
 const WRITE_ROUTES = new Set(['/documents', '/documents/delete', '/ingest', '/vectors', '/vectors/backfill']);
 
 const authorizes = (who: Principal, index: string) => who.ops.has('read') && canSee(who, index);

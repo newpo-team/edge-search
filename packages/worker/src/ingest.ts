@@ -16,6 +16,8 @@
 import { BlobWriter, blobStream, readLines, type BlobStore, type Doc } from '@edge-search/core';
 import type { OpenedIndex } from './open.js';
 import type { BackfillOptions } from './vectors.js';
+import type { MoveJobOptions } from './move.js';
+import type { MoveOp } from '@edge-search/sqlite';
 
 export interface IngestMessage {
   index: string;
@@ -28,7 +30,13 @@ export interface BackfillMessage {
   backfill: BackfillOptions;
 }
 
-export type QueueMessage = IngestMessage | BackfillMessage;
+/** A shard-move job step: the consumer runs one chunk and enqueues the rest (see move.ts). */
+export interface MoveMessage {
+  index: string;
+  move: MoveJobOptions & { op: MoveOp };
+}
+
+export type QueueMessage = IngestMessage | BackfillMessage | MoveMessage;
 
 export interface QueueLike {
   sendBatch(messages: Array<{ body: QueueMessage }>): Promise<unknown>;
