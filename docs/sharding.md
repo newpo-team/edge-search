@@ -68,21 +68,84 @@ only worth it for very uneven shards.
 
 Pick N as a power of two (see rebalancing).
 
+## Moving a shard online
+
+Moving a shard to another database (a database near its 10 GB limit, a shard sharing a database with busy
+application tables, another region) works without downtime with four pieces:
+
+| Piece                                               | Package       | What                                                                                                                                           |
+| --------------------------------------------------- | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DualWriteIndex({ old, new, mode, readFrom })`      | core          | A `SearchIndex` over two copies. `off`: old only. `dual`: writes to both (read side first), reads from `readFrom`. `new`: new only.            |
+| `SqliteIndex.exportRows(after, limit)`              | sqlite        | Stored rows in rowid order from a resumable position (also `exportPages({ after })`, `export({ after })`, `getRows(ids)`, `sampleRows(n)`).    |
+| `moveChunk(pair, op \| cursor, o)` / `pruneChunk`   | sqlite        | Bounded, resumable jobs: `copy`, `reconcile`, `verify`, `prune`. Each call runs pages until `budgetMs` and returns a JSON cursor until `done`. |
+| `sampleCheck(pair, n)` / `compareSearches(a, b, …)` | sqlite / core | Spot checks: random rows of each side looked up on the other; the same searches on both (totals, top-N ids, facets).                           |
+
+The worker wraps them as an index option and admin endpoints ([worker.md](worker.md#moving-shards)).
+
+**Why rowid order matters.** A sqlite index orders "most recent" by rowid: the `rankWindow`, empty-query order and
+the extrapolated totals all use it. `copy` reads the source in rowid order and upserts in that order, so the target
+assigns its rowids in the same sequence and "newest" means the same on both copies. (The target's rowids have no
+gaps: its extrapolated totals can be lower — more accurate — than the source's before a `refreshStats()`.)
+
+Procedure (the source keeps serving throughout):
+
+1. **Create the target** (an empty database; tables are created on first use) — mode `off`.
+2. **Copy**: `moveChunk({ source, target }, 'copy')`, then again with the returned cursor until `done`. Idempotent:
+   a resumed or repeated page rewrites the same documents (they keep their target rowids).
+3. **Dual writes**: switch to mode `dual` (reads stay on `old`). From now on every write reaches both copies; a write
+   that failed on the secondary throws (default) so the caller's retry — writes are idempotent — repairs both.
+4. **Reconcile**: `moveChunk(pair, 'reconcile')` until done. The forward pass pages the source and writes documents
+   the target lacks or holds with another body (writes made between the copy and step 3, in source order, so new
+   documents land at the end); the backward pass pages the target and removes ids the source no longer has.
+5. **Verify**: `moveChunk(pair, 'verify')` — the same two passes without writing: every id both ways, stored bodies
+   compared byte for byte, an order-independent digest of (id, body) per side, and the target's document counter
+   against its rows. `ok: true` is the proof. Writes during a verify can show up as differences: run it in a quiet
+   moment or run reconcile + verify again. Then refresh `refreshStats()` / `refreshTerms()` on the target and, as a
+   last look, `compareSearches(old, new, sampleRequests)`: exact totals, top ids and facets should match (estimated
+   totals may differ, see above).
+6. **Switch reads**: mode `dual` with `readFrom: 'new'` (writes still reach both, so step 7 can be undone), then mode
+   `new`.
+7. **Retire** the old copy after a quiet period. Rolling back before that: mode `off` — the old copy then lacks the
+   writes made in mode `new`; run reconcile in the other direction (swap source and target) first.
+
+Copy order versus dual-write order: copying before turning on dual writes (as above) keeps rowid order exact; turning
+dual writes on first is also correct but documents written during the copy get target rowids before older documents
+copied after them.
+
+Cost: the copy reads every source row once and writes ≈ 3 + (indexed sort fields) rows per document on the target;
+reconcile and verify read every row of both sides once more (plus the id lookups). Measured on a production move: 572k
+documents copied in ≈ 11 minutes at 2,000 documents per call, then reconcile found 2 changed and 25 deleted-in-between
+documents, verify 0 differences.
+
 ## Rebalancing (changing N)
 
 Changing N moves documents: with `mod N` most documents change shard. Doubling is the cheap case: for N → 2N,
 document `d` on shard `i` either stays on `i` or moves to `i + N` (because `h mod 2N ∈ {h mod N, h mod N + N}`), so
-half of every shard moves and no shard receives documents from more than one source.
+half of every shard moves and no shard receives documents from more than one source. The same holds for N → k × N:
+new shard `j` takes its documents from old shard `j mod N` only. The shard-move pieces above do the work, with a
+filter per pair:
 
-Procedure (no downtime):
+```ts
+const pairs = newShards.map((target, j) => ({
+  source: oldShards[j % N],
+  target,
+  filter: (id: string) => shardOf(id, M) === j, // M = k × N
+}));
+const ix = new DualWriteIndex({ old: new ShardedIndex({ shards: oldShards, … }), new: new ShardedIndex({ shards: newShards, … }), mode: 'off' });
+```
 
-1. Create shards `N … 2N-1`.
-2. Dual-write: route new upserts/removes to both the old layout (N) and the new layout (2N).
-3. Backfill: for each old shard `i`, `export()` its documents and upsert those with `hash mod 2N = i + N` into shard
-   `i + N` (the worker's `/export` + `/ingest` endpoints do this through R2).
-4. Switch reads to the 2N layout once the backfill finished (compare `count()` per shard).
-5. Delete moved documents from the old shards (`remove` the ids with `hash mod 2N ≠ i`), stop dual writes.
+**Into 2N new databases** (simplest): copy every pair, `dual`, reconcile + verify every pair, switch reads, retire
+the old databases. Every document is copied once; there is no moment where a search sees a document twice.
 
-Non-doubling changes (e.g. 3 → 5) work the same way but every shard both sends and receives. Consistent hashing
-(jump hash) would reduce movement for arbitrary N; it is not used because the doubling path is simple and N is
-usually small.
+**In place** (old shards `0 … N-1` stay shards `0 … N-1`, only `N … 2N-1` are new): the pairs whose source and target
+are the same shard need no copy, so only the moving half of each shard is copied. After the switch, prune each old
+shard `i`: `pruneChunk(oldShards[i], (id) => shardOf(id, 2N) === i)` until done. Between the switch and the end of the
+prune, shard `i` still holds documents that also live on `i + N`: searches can return them twice and count them twice.
+Prune right after the switch (it only removes rows, 1,000 per statement), or prefer new databases when that window
+matters. In dual mode, writes to a shard that is in both layouts run twice on it (idempotent, twice the rows written).
+
+Shrinking (2N → N) means every target has several sources: export the old layout to R2 and ingest it into the new
+one (the worker's `/export` + `/ingest`), with dual writes on during the load and a reconcile per new shard after it.
+
+Consistent hashing (jump hash) would reduce movement for arbitrary N; it is not used because the doubling path is
+simple and N is usually small.
