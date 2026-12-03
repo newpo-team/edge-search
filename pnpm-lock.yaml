@@ -47,6 +47,9 @@ importers:
       '@edge-search/core':
         specifier: workspace:^
         version: link:../packages/core
+      '@edge-search/hybrid':
+        specifier: workspace:^
+        version: link:../packages/hybrid
       '@edge-search/memory':
         specifier: workspace:^
         version: link:../packages/backend-memory
@@ -83,6 +86,18 @@ importers:
       '@edge-search/worker':
         specifier: workspace:^
         version: link:../../packages/worker
+
+  examples/video-clips:
+    dependencies:
+      '@edge-search/core':
+        specifier: workspace:^
+        version: link:../../packages/core
+      '@edge-search/hybrid':
+        specifier: workspace:^
+        version: link:../../packages/hybrid
+      '@edge-search/sqlite':
+        specifier: workspace:^
+        version: link:../../packages/backend-sqlite
 
   packages/backend-memory:
     dependencies:
