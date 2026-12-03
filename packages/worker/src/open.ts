@@ -3,7 +3,7 @@
  *
  * @module
  */
-import { gunzipText, readNdjson, SearchError, type BlobStore, type Doc, type SearchIndex } from '@edge-search/core';
+import { readNdjsonObject, SearchError, type BlobStore, type Doc, type SearchIndex } from '@edge-search/core';
 import { openMemoryIndex } from '@edge-search/memory';
 import { ShardedIndex, type Shard } from '@edge-search/sharded';
 import { d1Driver, SqliteIndex, type D1Like } from '@edge-search/sqlite';
@@ -169,13 +169,15 @@ async function openMemory(env: SearchWorkerEnv, name: string, config: MemoryInde
       return { skipped: 'memory indexes have nothing to maintain' };
     },
     async *exportPages() {
-      const snap = index.toSnapshot();
-      for (let i = 0; i < snap.docs.length; i += 1000) yield { shard: 0, docs: snap.docs.slice(i, i + 1000) };
+      for await (const docs of index.export(1000)) yield { shard: 0, docs };
     },
   };
 }
 
-/** Reads every NDJSON (or .ndjson.gz) object under a prefix, in key order. */
+/**
+ * Reads every NDJSON (or .ndjson.gz) object under a prefix, in key order, streaming each object (gunzip + line split
+ * as bytes arrive): only the parsed documents are held, which the memory index needs anyway.
+ */
 export async function loadSource(bucket: BlobStore, prefix: string): Promise<Doc[]> {
   if (!bucket.list) throw new SearchError('backend_error', 'memory source needs a listable bucket');
   const keys: string[] = [];
@@ -188,12 +190,7 @@ export async function loadSource(bucket: BlobStore, prefix: string): Promise<Doc
   const docs: Doc[] = [];
   for (const key of keys.sort()) {
     if (!/\.ndjson(\.gz)?$/.test(key)) continue;
-    const obj = await bucket.get(key);
-    if (!obj) continue;
-    const buf = await obj.arrayBuffer();
-    const text = key.endsWith('.gz') ? await gunzipText(buf) : new TextDecoder().decode(buf);
-    const stream = new Blob([text]).stream() as ReadableStream<Uint8Array>;
-    for await (const d of readNdjson<Doc>(stream)) docs.push(d);
+    for await (const d of readNdjsonObject<Doc>(bucket, key)) docs.push(d);
   }
   return docs;
 }

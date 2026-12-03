@@ -9,9 +9,11 @@
  * Exports: `POST /v1/indexes/:name/export` streams every stored document into gzipped NDJSON objects in R2
  * (`exports/<index>/<timestamp>/shard-<n>-<part>.ndjson.gz`), usable as backups or as ingestion input.
  *
+ * Both directions stream: neither an ingested object nor an exported one is ever held whole in memory.
+ *
  * @module
  */
-import { gzip, readNdjson, type BlobStore, type Doc } from '@edge-search/core';
+import { BlobWriter, blobStream, readLines, type BlobStore, type Doc } from '@edge-search/core';
 import type { OpenedIndex } from './open.js';
 
 export interface IngestMessage {
@@ -44,20 +46,23 @@ export async function enqueue(queue: QueueLike, index: string, keys: string[]): 
   return keys.length;
 }
 
-/** Streams one NDJSON object into an index, `batch` documents per upsert. */
+/**
+ * Streams one NDJSON object into an index: the body is gunzipped and split into lines as bytes arrive, and documents
+ * are upserted in batches of `batch` documents or ~`batchBytes` characters of JSON, whichever comes first — so memory
+ * is one batch, whatever the object's size.
+ */
 export async function ingestObject(
   bucket: BlobStore,
   key: string,
   ix: OpenedIndex,
   batch = 2000,
+  batchBytes = 4 * 1024 * 1024,
 ): Promise<{ docs: number; rowsWritten: number }> {
   const obj = await bucket.get(key);
   if (!obj) throw new Error(`object ${key} not found`);
-  let body: ReadableStream<Uint8Array> =
-    obj.body ?? (new Blob([await obj.arrayBuffer()]).stream() as ReadableStream<Uint8Array>);
-  if (key.endsWith('.gz'))
-    body = body.pipeThrough(new DecompressionStream('gzip') as unknown as TransformStream<Uint8Array, Uint8Array>);
+  const body = await blobStream(obj, { gzip: key.endsWith('.gz') });
   let buf: Doc[] = [];
+  let bytes = 0;
   let docs = 0;
   let rowsWritten = 0;
   const flush = async () => {
@@ -66,34 +71,33 @@ export async function ingestObject(
     docs += r.count;
     rowsWritten += r.rowsWritten ?? 0;
     buf = [];
+    bytes = 0;
   };
-  for await (const d of readNdjson<Doc>(body)) {
-    buf.push(d);
-    if (buf.length >= batch) await flush();
+  let line = 0;
+  for await (const raw of readLines(body)) {
+    line++;
+    if (!raw.trim()) continue;
+    try {
+      buf.push(JSON.parse(raw) as Doc);
+    } catch (e) {
+      throw new Error(`${key}: NDJSON line ${line}: ${(e as Error).message}`, { cause: e });
+    }
+    bytes += raw.length;
+    if (buf.length >= batch || bytes >= batchBytes) await flush();
   }
   await flush();
   return { docs, rowsWritten };
 }
 
-/** R2 multipart upload slice (an R2Bucket has it). */
-interface MultipartBucket extends BlobStore {
-  createMultipartUpload(
-    key: string,
-    o?: object,
-  ): Promise<{
-    uploadPart(n: number, data: Uint8Array): Promise<{ partNumber: number; etag: string }>;
-    complete(parts: Array<{ partNumber: number; etag: string }>): Promise<unknown>;
-  }>;
-}
-
 /**
- * Exports every document as gzipped NDJSON into R2, one object per ~`docsPerObject` documents and shard.
- * Returns the written keys.
+ * Exports every document as gzipped NDJSON into R2, one object per `docsPerObject` documents and shard. Each object
+ * is serialized, gzipped and uploaded as the documents stream in (multipart, one part in memory at a time). Returns
+ * the written keys.
  */
 export async function exportIndex(
   bucket: BlobStore,
   ix: OpenedIndex,
-  o: { prefix?: string; docsPerObject?: number } = {},
+  o: { prefix?: string; docsPerObject?: number; partSize?: number } = {},
 ): Promise<{ keys: string[]; docs: number }> {
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const prefix = o.prefix ?? `exports/${ix.name}/${stamp}`;
@@ -102,31 +106,43 @@ export async function exportIndex(
   let docs = 0;
   let shard = -1;
   let part = 0;
-  let lines: string[] = [];
   let count = 0;
-  const write = async () => {
-    if (!lines.length) return;
-    const key = `${prefix}/shard-${String(shard).padStart(3, '0')}-${String(part).padStart(5, '0')}.ndjson.gz`;
-    await putLarge(bucket, key, await gzip(lines.join('')));
-    keys.push(key);
-    lines = [];
+  let out: BlobWriter | null = null;
+  const finish = async () => {
+    if (!out) return;
+    await out.close();
+    keys.push(out.key);
+    out = null;
     count = 0;
     part++;
   };
-  for await (const page of ix.exportPages()) {
-    if (page.shard !== shard) {
-      await write();
-      shard = page.shard;
-      part = 0;
+  try {
+    for await (const page of ix.exportPages()) {
+      if (page.shard !== shard) {
+        await finish();
+        shard = page.shard;
+        part = 0;
+      }
+      for (const d of page.docs) {
+        out ??= new BlobWriter(
+          bucket,
+          `${prefix}/shard-${String(shard).padStart(3, '0')}-${String(part).padStart(5, '0')}.ndjson.gz`,
+          {
+            gzip: true,
+            partSize: o.partSize,
+            httpMetadata: { contentType: 'application/x-ndjson', contentEncoding: 'gzip' },
+          },
+        );
+        await out.write(JSON.stringify(d) + '\n');
+        docs++;
+        if (++count >= per) await finish();
+      }
     }
-    for (const d of page.docs) {
-      lines.push(JSON.stringify(d) + '\n');
-      count++;
-      docs++;
-    }
-    if (count >= per) await write();
+    await finish();
+  } catch (e) {
+    await (out as BlobWriter | null)?.abort(e);
+    throw e;
   }
-  await write();
   await bucket.put(
     `${prefix}/manifest.json`,
     JSON.stringify({ index: ix.name, docs, keys, at: new Date().toISOString(), schema: ix.config.schema }),
@@ -135,21 +151,4 @@ export async function exportIndex(
     },
   );
   return { keys, docs };
-}
-
-const PART = 8 * 1024 * 1024;
-
-/** Puts an object, using a multipart upload above 8 MB when the bucket supports it. */
-async function putLarge(bucket: BlobStore, key: string, data: Uint8Array): Promise<void> {
-  const meta = { httpMetadata: { contentType: 'application/x-ndjson', contentEncoding: 'gzip' } };
-  const mp = (bucket as MultipartBucket).createMultipartUpload;
-  if (data.byteLength <= PART || !mp) {
-    await bucket.put(key, data, meta);
-    return;
-  }
-  const up = await (bucket as MultipartBucket).createMultipartUpload(key, meta);
-  const parts = [];
-  for (let off = 0, n = 1; off < data.byteLength; off += PART, n++)
-    parts.push(await up.uploadPart(n, data.subarray(off, off + PART)));
-  await up.complete(parts);
 }

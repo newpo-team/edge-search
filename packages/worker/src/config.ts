@@ -67,6 +67,11 @@ export interface SearchWorkerConfig {
   bucket?: string;
   /** Queue producer binding for ingestion (without it, ingestion runs inline in the request). */
   queue?: string;
+  /**
+   * Largest request body the HTTP API reads, in bytes (default 10 MiB). Enforced while reading (Content-Length is
+   * checked but not trusted); over it the request fails with 413. Bigger uploads: stage NDJSON in R2 and `/ingest`.
+   */
+  maxBodyBytes?: number;
   /** Run `refreshTerms()` / `refreshStats()` for every sqlite index on the cron trigger (default true). */
   maintenanceOnCron?: boolean;
 }
@@ -87,6 +92,8 @@ const NAME = /^[A-Za-z][A-Za-z0-9_]{0,40}$/;
 /** Validates a config; throws with a precise message. */
 export function checkConfig(c: SearchWorkerConfig): SearchWorkerConfig {
   if (!c || typeof c !== 'object' || !c.indexes) throw new Error('config needs "indexes"');
+  if (c.maxBodyBytes !== undefined && !(Number.isSafeInteger(c.maxBodyBytes) && c.maxBodyBytes > 0))
+    throw new Error('maxBodyBytes must be a positive integer');
   for (const [name, ix] of Object.entries(c.indexes)) {
     if (!NAME.test(name)) throw new Error(`index name ${JSON.stringify(name)} must match ${String(NAME)}`);
     if (!ix.schema) throw new Error(`index ${name}: missing schema`);
