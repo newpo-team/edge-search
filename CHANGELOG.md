@@ -6,6 +6,8 @@ All packages share one version.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-03
+
 ### Fixed
 
 - sqlite: after `refreshStats()`, an unfiltered faceted query on an index no larger than `window` returned empty facet
@@ -212,6 +214,7 @@ First release.
 - `filters` accept `{ any }`, `{ all }`, `{ not }` and ranges besides arrays (arrays still mean "all of").
 - Memory snapshots use format v2 (older snapshots are rebuilt from the source automatically).
 
-[Unreleased]: https://github.com/OWNER/edge-search/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/OWNER/edge-search/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/OWNER/edge-search/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/OWNER/edge-search/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/OWNER/edge-search/releases/tag/v0.1.0
