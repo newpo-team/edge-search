@@ -108,6 +108,12 @@ importers:
         specifier: '>=3'
         version: 4.1.12(@types/node@26.6.6)(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(tsx@4.23.15))
 
+  packages/hybrid:
+    dependencies:
+      '@edge-search/core':
+        specifier: workspace:^
+        version: link:../core
+
   packages/worker:
     dependencies:
       '@edge-search/core':

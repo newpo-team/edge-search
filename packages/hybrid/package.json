@@ -1,0 +1,53 @@
+{
+  "name": "@edge-search/hybrid",
+  "version": "0.1.0",
+  "description": "Hybrid (keyword + vector) search for edge-search: wraps any keyword index with Cloudflare Vectorize, Workers AI or your own embeddings, and reciprocal rank fusion.",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "keywords": [
+    "search",
+    "hybrid-search",
+    "vector-search",
+    "semantic-search",
+    "cloudflare",
+    "workers",
+    "vectorize",
+    "workers-ai",
+    "embeddings",
+    "rrf"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/OWNER/edge-search.git",
+    "directory": "packages/hybrid"
+  },
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "files": [
+    "dist",
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "clean": "rm -rf dist"
+  },
+  "publishConfig": {
+    "access": "public",
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      }
+    }
+  },
+  "dependencies": {
+    "@edge-search/core": "workspace:^"
+  }
+}
