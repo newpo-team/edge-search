@@ -3,11 +3,19 @@
  *
  * @module
  */
-import { readNdjsonObject, SearchError, type BlobStore, type Doc, type SearchIndex } from '@edge-search/core';
+import {
+  DualWriteIndex,
+  readNdjsonObject,
+  SearchError,
+  shardOf,
+  type BlobStore,
+  type Doc,
+  type SearchIndex,
+} from '@edge-search/core';
 import { HybridIndex, workersAiEmbedder, type AiLike, type VectorStore } from '@edge-search/hybrid';
 import { openMemoryIndex } from '@edge-search/memory';
 import { ShardedIndex, type Shard } from '@edge-search/sharded';
-import { d1Driver, SqliteIndex, type D1Like } from '@edge-search/sqlite';
+import { d1Driver, SqliteIndex, type D1Like, type MovePair } from '@edge-search/sqlite';
 import type { HybridConfig, IndexConfig, MemoryIndexConfig, SearchWorkerEnv } from './config.js';
 import type { SearchShard, ShardSpec } from './shard.js';
 
@@ -25,6 +33,23 @@ export interface OpenedIndex {
   exportPage(shard: number, after: number, limit: number): Promise<{ docs: Doc[]; next: number | null }>;
   /** The hybrid wrapper (same object as `index`) when the index config has `hybrid`. */
   hybrid?: HybridIndex<Doc>;
+  /** Shard moves (D1 indexes with a `move` config). */
+  move?: MoveLayout;
+}
+
+/** The two layouts of a D1 index being moved, and the copy / prune work between them. */
+export interface MoveLayout {
+  mode: 'off' | 'dual' | 'new';
+  readFrom: 'old' | 'new';
+  oldCount: number;
+  newCount: number;
+  /** The old and the new layout as whole indexes (compare searches). */
+  old: SearchIndex<Doc>;
+  new: SearchIndex<Doc>;
+  /** Each new shard that receives documents, with its source shard (`target mod oldCount`). */
+  pairs: Array<{ source: number; target: number; pair: MovePair<Doc> }>;
+  /** In-place resharding: old shards that are also new shards, and the documents they keep. */
+  prune: Array<{ shard: number; index: SqliteIndex<Doc>; keep: (id: string) => boolean }>;
 }
 
 interface DONamespaceLike {
@@ -98,33 +123,87 @@ export function hybridIndex(env: SearchWorkerEnv, keyword: SearchIndex<Doc>, h: 
 
 async function buildKeyword(env: SearchWorkerEnv, name: string, config: IndexConfig): Promise<OpenedIndex> {
   if (config.backend === 'd1') {
-    const dbs = config.d1.map((b) => binding<D1Like>(env, b, 'D1'));
-    const shards = config.d1.map((b) => {
+    const table = config.table ?? name;
+    const shardIndex = (b: string, t: string) => {
       let db = binding<D1Like & { withSession?: (c: string) => D1Like }>(env, b, 'D1');
       if (config.readReplicas && db.withSession) db = db.withSession('first-unconstrained') as typeof db;
-      return new SqliteIndex({
-        driver: d1Driver(db),
-        name: config.table ?? name,
-        schema: config.schema,
-        ...(config.sqlite ?? {}),
-      });
-    });
-    const index =
+      return new SqliteIndex<Doc>({ driver: d1Driver(db), name: t, schema: config.schema, ...(config.sqlite ?? {}) });
+    };
+    const layoutOf = (shards: readonly SearchIndex<Doc>[]): SearchIndex<Doc> =>
       shards.length === 1
         ? shards[0]!
         : new ShardedIndex({ name, schema: config.schema, shards, timeoutMs: config.timeoutMs });
+    const oldShards = config.d1.map((b) => shardIndex(b, table));
+    let shards = oldShards; // the layout reads come from
+    let maintained = oldShards; // every shard written (refreshed by maintain)
+    let index = layoutOf(oldShards) as SearchIndex<Doc>;
+    let move: MoveLayout | undefined;
+    const mv = config.move;
+    if (mv) {
+      const newTable = mv.table ?? table;
+      // a shard on the same binding and table in both layouts is the same index: not copied, not written twice
+      const newShards = mv.d1.map((b, j) =>
+        b === config.d1[j] && newTable === table ? oldShards[j]! : shardIndex(b, newTable),
+      );
+      const readFrom = mv.readFrom ?? 'old';
+      const N = oldShards.length;
+      const M = newShards.length;
+      const reading = mv.mode === 'new' || (mv.mode === 'dual' && readFrom === 'new') ? newShards : oldShards;
+      shards = reading;
+      if (mv.mode === 'new') {
+        index = layoutOf(newShards);
+        maintained = newShards;
+      } else if (mv.mode === 'dual') {
+        maintained = [...new Set([...oldShards, ...newShards])];
+        index =
+          M === N // moving shards: dual-write per moved shard only
+            ? layoutOf(
+                oldShards.map((s, i) =>
+                  newShards[i] === s ? s : new DualWriteIndex({ old: s, new: newShards[i]!, mode: 'dual', readFrom }),
+                ),
+              )
+            : new DualWriteIndex({ old: layoutOf(oldShards), new: layoutOf(newShards), mode: 'dual', readFrom });
+      }
+      move = {
+        mode: mv.mode,
+        readFrom,
+        oldCount: N,
+        newCount: M,
+        old: layoutOf(oldShards),
+        new: layoutOf(newShards),
+        pairs: newShards.flatMap((target, j) => {
+          const source = oldShards[j % N]!;
+          if (target === source) return [];
+          const filter = M === N ? undefined : (id: string) => shardOf(id, M) === j;
+          return [{ source: j % N, target: j, pair: { source, target, ...(filter ? { filter } : {}) } }];
+        }),
+        prune:
+          M === N
+            ? []
+            : oldShards.flatMap((s, i) =>
+                newShards[i] === s ? [{ shard: i, index: s, keep: (id: string) => shardOf(id, M) === i }] : [],
+              ),
+      };
+    }
     return {
       name,
       config,
       index,
       shardCount: shards.length,
+      ...(move ? { move } : {}),
       async stats() {
         const per = await Promise.all(shards.map((s) => s.stats()));
-        return { backend: 'd1', shards: per, docs: per.reduce((a, s) => a + s.docs, 0) };
+        const out: Record<string, unknown> = {
+          backend: 'd1',
+          shards: per,
+          docs: per.reduce((a, s) => a + s.docs, 0),
+        };
+        if (move) out.move = { mode: move.mode, readFrom: move.readFrom, old: move.oldCount, new: move.newCount };
+        return out;
       },
       async maintain(what) {
         return Promise.all(
-          shards.map(async (s) => ({
+          maintained.map(async (s) => ({
             ...(what.terms ? { terms: await s.refreshTerms() } : {}),
             ...(what.facets ? { facets: await s.refreshStats() } : {}),
           })),
@@ -137,18 +216,8 @@ async function buildKeyword(env: SearchWorkerEnv, name: string, config: IndexCon
       async exportPage(shard, after, limit) {
         const s = shards[shard];
         if (!s) return { docs: [], next: null };
-        await s.ready();
-        const [r] = await dbs[shard]!.batch([
-          dbs[shard]!.prepare(`SELECT rid, body FROM ${s.layout.docs} WHERE rid > ? ORDER BY rid LIMIT ?`).bind(
-            after,
-            limit,
-          ),
-        ]);
-        const rows = r?.results ?? [];
-        return {
-          docs: rows.map((x) => JSON.parse(String(x.body)) as Doc),
-          next: rows.length === limit ? Number(rows.at(-1)!.rid) : null,
-        };
+        const page = await s.exportRows(after, limit);
+        return { docs: page.rows.map((x) => JSON.parse(x.body) as Doc), next: page.next };
       },
     };
   }

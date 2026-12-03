@@ -242,3 +242,94 @@ describe('sqlite boosts and geo', () => {
     expect(r.meta?.rowsRead).toBeLessThan(40);
   });
 });
+
+describe('sqlite extrapolated totals over sparse rowids', () => {
+  type Post = { id: string; text: string; kind: string };
+  const schemaP = { id: 'id', fields: { text: {} }, filterable: ['kind'], facets: ['kind'] } as const;
+  const open = (db: DatabaseSync, o: Partial<SqliteIndexOptions<Post>> = {}) =>
+    new SqliteIndex<Post>({ driver: nodeDriver(db), name: 's', schema: schemaP as never, window: 100, ...o });
+  // 4,000 posts; every 4th mentions 'beta'. Two thirds of the older half are deleted (rowids 1–2,000), as when old
+  // listings expire: 2,666 documents over 4,000 rowids (1.5×, like a long-lived shard with churn).
+  const posts = (from: number, to: number) =>
+    Array.from({ length: to - from + 1 }, (_, k) => {
+      const i = from + k;
+      return {
+        id: `p${i}`,
+        text: `alpha post ${i}${i % 4 === 0 ? ' beta' : ''}${i % 20 === 0 ? ' gamma' : ''}`,
+        kind: `k${i % 3}`,
+      };
+    });
+
+  it('extrapolates over documents, not rowids, once refreshStats() stored the histogram', async () => {
+    const db = new DatabaseSync(':memory:');
+    const ix = open(db);
+    for (let i = 1; i <= 4000; i += 1000) await ix.upsert(posts(i, i + 999));
+    const gone: string[] = [];
+    for (let i = 1; i <= 2000; i++) if (i % 3 !== 0) gone.push(`p${i}`);
+    await ix.remove(gone);
+    expect(await ix.count()).toBe(2666);
+    const truth = await open(db, { window: 100_000 }).search({ q: 'beta', facets: ['kind'] });
+    expect(truth.totalExact).toBe(true);
+    expect(truth.total).toBe(666);
+
+    // Before any refresh: the rowid density over the whole range (uniform), as before — 1.5× too high here.
+    const before = await ix.search({ q: 'beta', facets: ['kind'] });
+    expect(before.totalExact).toBe(false);
+    expect(before.facetsExact).toBe(false);
+    expect(before.total).toBeGreaterThan(950); // 997 (truth: 666)
+
+    await ix.refreshStats();
+    // This instance learns of the refresh from its next search's meta and reads the histogram on the one after.
+    await ix.search({ q: 'beta' });
+    const after = await ix.search({ q: 'beta', facets: ['kind'] });
+    expect(after.totalExact).toBe(false);
+    expect(after.facetsExact).toBe(false);
+    expect(Math.abs(after.total - 666) / 666).toBeLessThan(0.02);
+    const kinds = Object.values(after.facets.kind!).reduce((a, b) => a + b, 0);
+    expect(Math.abs(kinds - after.total) / after.total).toBeLessThan(0.02); // facets scale by the same factor
+    // the cached histogram costs nothing on later searches: the same statement as before the refresh
+    const again = await ix.search({ q: 'beta', facets: ['kind'] });
+    expect(again.total).toBe(after.total);
+
+    // Inserted after the refresh: new rowids above the histogram count as documents one by one.
+    await ix.upsert(posts(4001, 4400));
+    const grown = await ix.search({ q: 'beta' });
+    const grownTruth = await open(db, { window: 100_000 }).search({ q: 'beta' });
+    expect(grownTruth.total).toBe(766);
+    expect(Math.abs(grown.total - 766) / 766).toBeLessThan(0.02);
+    // a window that reaches below the histogram's top mixes both parts
+    const mixed = await ix.search({ q: 'gamma' });
+    const mixedTruth = await open(db, { window: 100_000 }).search({ q: 'gamma' });
+    expect(mixedTruth.total).toBe(153);
+    expect(mixed.totalExact).toBe(false);
+    expect(Math.abs(mixed.total - 153) / 153).toBeLessThan(0.05);
+    // narrow queries stay exact
+    const narrow = await ix.search({ q: 'post 4321' });
+    expect(narrow.totalExact).toBe(true);
+  });
+
+  it('reads the histogram once per isolate and refresh, and only for a broad query', async () => {
+    const db = new DatabaseSync(':memory:');
+    const ix = open(db);
+    await ix.upsert(posts(1, 600));
+    await ix.refreshStats();
+    const sqls: string[] = [];
+    const driver = nodeDriver(db);
+    const spy = open(db);
+    (spy as unknown as { driver: unknown }).driver = {
+      ...driver,
+      batch: (s: { sql: string }[]) => (sqls.push(...s.map((x) => x.sql)), driver.batch(s as never)),
+    };
+    const reads = () => sqls.filter((s) => s.includes("key = 'density'")).length;
+    await spy.search({ q: 'beta' });
+    expect(reads()).toBe(1); // first search of this instance: asks (a CASE: a narrow query would read nothing)
+    await spy.search({ q: 'beta' });
+    await spy.search({ q: 'alpha' });
+    expect(reads()).toBe(1); // cached
+    await ix.refreshStats();
+    await spy.search({ q: 'beta' }); // sees the new facets_at
+    await spy.search({ q: 'beta' }); // re-reads
+    await spy.search({ q: 'beta' });
+    expect(reads()).toBe(2);
+  });
+});
