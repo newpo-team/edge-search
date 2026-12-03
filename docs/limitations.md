@@ -37,7 +37,10 @@ Known limits and trade-offs, by backend. Most are deliberate — each one keeps 
   the most recent N documents; refresh its boundary with `refreshStats()` / `refreshRankWindow()`).
 - **Approximate counts beyond the window**: `total` is extrapolated and facet counts are scaled when a query matches
   more than `window` documents (flags `totalExact` / `facetsExact`). Raise `window` for exactness at a cost in rows
-  read.
+  read. The extrapolation counts documents with the histogram from the last `refreshStats()`; before the first refresh
+  (or the first broad search after it, per isolate) it assumes rowids without gaps, which overestimates totals on
+  shards where deletes left gaps (1.5× on a test shard with a third of its rowids empty). It also assumes a query's
+  matches are spread evenly over insertion order: a term that only recent documents carry is overestimated.
 - **Sorted broad queries**: exact up to `sortScanLimit` matches, sorted within the window beyond it
   (`meta.sortExact: false`). With a B-tree index on the first sort key (`indexSortable`), the index is walked and
   stops once the page is complete (rows read ≈ matches + a few thousand index entries); otherwise every match is

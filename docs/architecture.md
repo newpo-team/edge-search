@@ -113,7 +113,7 @@ objects, manifests, request bodies under the limit, tests).
 | `<p>_vocab`, `<p>_vcol` | `fts5vocab` views (`row`, `col`) — term existence and document frequencies                                                                                                    |
 | `<p>_terms`             | typo-candidate vocabulary keyed by (first letter, length) and (second letter, length), refreshed by `refreshTerms()`                                                          |
 | `<p>_facets`            | whole-index facet counts, refreshed by `refreshStats()`                                                                                                                       |
-| `<p>_meta`              | storage format, schema fingerprint, document count, data version                                                                                                              |
+| `<p>_meta`              | storage format, schema fingerprint, document count, data version, rowid density histogram (`refreshStats()`)                                                                  |
 
 A trigger deletes a document's FTS row when the document is deleted. Upserts run three statements per chunk in one
 transaction: count new ids, `INSERT … ON CONFLICT(id) DO UPDATE` into `docs`, `INSERT OR REPLACE` into the FTS table —
@@ -144,8 +144,13 @@ match. The planner is built around these two facts:
 | hits: empty q                | `rowid` order (insertion order)                                                                      | ≈ limit                         |
 | hits: sorted                 | narrow: sort the window; broad: all matches joined to the sort columns (≤ `sortScanLimit`)           | window, or ≈ 4 × matches        |
 
-- **Totals**: exact when the window holds every match; otherwise extrapolated from the window's density over the id
-  range (`totalExact: false`) — accurate when matches are spread evenly over insertion order.
+- **Totals**: exact when the window holds every match; otherwise extrapolated (`totalExact: false`): the window's
+  matches are the same share of all documents as of the documents whose rowids it spans. Deletes leave gaps in the
+  rowids, so the documents spanned come from a rowid → document-count histogram (256 buckets in `<p>_meta`, written by
+  `refreshStats()` in its existing pass; documents inserted since count one per new rowid). Each isolate reads the
+  histogram once per refresh, in a branch of the window statement that only a broad query takes, so a search reads no
+  extra rows once it is cached (+1 row on that one search). Until the first `refreshStats()` the rowids are assumed
+  evenly filled. Accurate when matches are spread evenly over insertion order.
 - **Facets**: exact within the window; scaled from it beyond (`facetsExact: false`); precomputed whole-index counts
   serve unfiltered queries.
 - **Typos**: the first round trip also checks the query terms in `fts5vocab`. Only when a term is missing do two more
