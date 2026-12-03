@@ -2,7 +2,7 @@
 // returns — pages, cursor walks, ties, NULL keys, two keys, ascending and descending — and read fewer rows.
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
-import { distanceKm, type SearchRequest, type SortKey } from '@edge-search/core';
+import { distanceKm, type Doc, type SearchRequest, type SortKey } from '@edge-search/core';
 import { SqliteIndex } from '../src/index.js';
 import { nodeDriver } from '../src/node.js';
 
@@ -39,7 +39,7 @@ function expected(match: (d: Item) => boolean, sort: SortKey[]): string[] {
   return rows.map((x) => x.d.id);
 }
 
-async function walk(ix: SqliteIndex<Item>, req: SearchRequest, pages: number) {
+async function walk<T extends Doc>(ix: SqliteIndex<T>, req: SearchRequest, pages: number) {
   const ids: string[] = [];
   let rows = 0;
   let cursor: string | undefined;
