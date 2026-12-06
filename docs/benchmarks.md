@@ -201,6 +201,76 @@ Rows read are identical for every class whose code path did not change between t
 
 <!-- /RESULTS -->
 
+## Segments v2 vs D1 and Segments v1 (198,646 real job postings)
+
+End-to-end head-to-head benchmark comparing **Baseline A (`sqlite` 2-shard D1 in workerd)**, **Baseline B (`segments`
+v1)**, and **Format v2 (`SegmentsV2Index` Worker + `openCdnSearchIndex` Zero-Worker CDN)** on a real-world job-board
+corpus (**198,646 documents**, frozen SHA256 `8b5bdcfc291677b2`). Full harness, exact reference oracle, and cost model:
+[bench/visajobs/](../bench/visajobs/README.md).
+
+### Method & Anti-Cheating Verification
+
+- **Queries**: 1,220 unique queries across 10 classes (`filtered_browse`, `geo_distance`, `sorted`, `keyword_rare`,
+  `keyword_broad`, `faceted`, `prefix_typeahead`, `synonym`, `typo`, `zero_hit_tail`), evaluated in:
+  1. **Strict Cold**: isolate LRU, Hot Header cache, decoded cache, and Cache API completely cleared before every query.
+  2. **Zipf (α = 0.9) steady-state stream**: 2,000 queries with realistic cache sharing (zero query-result memoization).
+  3. **Deep cursors**: 60 × 5-page cursor walks verifying 100% disjointness across pages.
+  4. **Unseen adversarial split**: 100 freshly seeded queries (`seed=1245429083`) generated at runtime and verified
+     pre-churn against the exact oracle.
+  5. **Incremental churn**: 1,500 upserts + 500 deletes verified against post-churn ground truth.
+  6. **Zero-Worker CDN simulation**: 50 distinct cold browser sessions × 10 queries = 500 Zipf queries sharing a real
+     bounded 128 MiB HTTP CDN PoP cache keyed strictly by exact `URL + Range` header (no hardcoded hit rates).
+  7. **Hard 128 MB isolate memory check**: standalone subprocess under `node --max-old-space-size=96` measuring true V8
+     `heapUsed + arrayBuffers + external + rss` across 200 diverse Zipf queries.
+- **Exact Reference Oracle**: brute-force `@edge-search/core` evaluator with zero window caps, zero `sortScanLimit`
+  truncation, and zero pruning — auditing 7 gates (filter precision, exact sort order, total MAPE, facet MAPE, zero-hit
+  exactness, payload integrity, and NDCG@10 / Recall@min(20, limit)).
+
+### Head-to-Head Summary (198,646 real documents)
+
+| Metric                                             | Baseline A (`sqlite` 2-shard D1) | Baseline B (`segments` v1) | **Format v2 (`SegmentsV2Index`)**                      |
+| -------------------------------------------------- | -------------------------------- | -------------------------- | ------------------------------------------------------ |
+| Storage (198,646 docs)                             | 176.5 MB (888 B/doc)             | 47.2 MB (238 B/doc)        | **40.9 MB (206 B/doc)** (4.3× vs D1)                   |
+| Full build (wall / CPU)                            | 120.5 s / 28.8 s                 | 15.0 s / 16.2 s            | **8.4 s / 10.8 s** (14.3× vs D1)                       |
+| Strict Cold local wall p50 / p95                   | 7.5 / 26.5 ms (D1 SQL)           | 22.1 / 149.2 ms            | **5.23 / 13.03 ms** (11.4× p95 vs v1)                  |
+| Strict Cold CF-calibrated wall p50 / p95           | 19.5 / 39.5 ms                   | 338.8 / 570.2 ms           | **231.6 / 249.8 ms** (4.91 waves, 17.8 R2)             |
+| Zipf(0.9) local wall p50 / p95                     | 10.5 / 24.5 ms                   | 21.7 / 144.9 ms            | **2.36 / 7.15 ms** (20.3× p95 vs v1)                   |
+| Zipf(0.9) CF-calibrated wall p50 / p95             | 22.5 / 37.5 ms                   | 33.2 / 216.9 ms            | **5.49 / 53.24 ms** (4.1× p50 vs D1)                   |
+| Zipf(0.9) CPU p50 / p95 / avg                      | 1.5 ms (Worker only)             | 26.7 / 210.8 / 46.3 ms     | **2.80 / 20.99 / 5.65 ms** (9.5×–10× vs v1)            |
+| Zipf(0.9) R2 GETs / cache hit rate                 | 7,886 D1 rows / 0%               | 2.20 / 96.5%               | **0.21 / 99.2%**                                       |
+| Zero-Worker CDN (50 cold browsers)                 | n/a                              | n/a                        | **95.16% PoP hit** (`6.13 MB` browser RAM)             |
+| 128 MB Workers isolate (`--max-old-space-size=96`) | —                                | —                          | **PASS: 26.3 MB heap + 60.4 MB AB = 86.8 MB**          |
+| Cursor 5-page disjoint / avg CF ms                 | 100% / 113.5 ms                  | 100% / 381.2 ms            | **100% / 129.0 ms** (3.0× vs v1)                       |
+| Churn (1.5k upserts + 500 deletes)                 | PASS · 4.67 D1 wr/upsert         | PASS · 32 R2 Class A       | **PASS · 3 R2 Class A**                                |
+| Oracle Filter Precision (violations)               | 100.000% (0)                     | 100.000% (0)               | **100.000% (0)**                                       |
+| Oracle Sort Exact Order Rate                       | 100.0%                           | 97.9%                      | **100.0%**                                             |
+| Oracle Total MAPE / Facet MAPE                     | 7.3% / 11.9%                     | 2.8% / 16.7%               | **0.0% / 0.0% (exact)**                                |
+| Oracle Zero-Hit Exact / Payload                    | 80.7% / 100%                     | 80.7% / 100%               | **100.0% / 100.0%**                                    |
+| Oracle NDCG@10 / Recall@min(20, limit)             | 0.7504 / 0.464                   | 0.2776 / 0.206             | **0.9933 / 0.9256** (`typo` NDCG **0.9736**)           |
+| Unseen Adversarial Audit (100 unseen queries)      | —                                | —                          | **0 viol · 100% sort/zero · NDCG 0.9959 · Rec 0.9419** |
+
+### Per-Class Zipf(0.9) Latency & CPU (Format v2, 198,646 real documents)
+
+| Class              | Zipf local wall p50 | Zipf CPU p50 | Notes                                                       |
+| ------------------ | ------------------- | ------------ | ----------------------------------------------------------- |
+| `zero_hit_tail`    | **0.77 ms**         | **0.99 ms**  | 208× faster CPU vs `segments` v1 (`205.6 ms`)               |
+| `geo_distance`     | **1.29 ms**         | **1.40 ms**  | 1.97 ms CF-calibrated (52× faster CPU vs v1)                |
+| `filtered_browse`  | **1.73 ms**         | **1.99 ms**  | 4.09 ms CF-calibrated, 0.0% exact facet MAPE                |
+| `sorted`           | **2.01 ms**         | **2.37 ms**  | 6.25 ms CF-calibrated, 100.0% exact sort order              |
+| `keyword_rare`     | **2.34 ms**         | **2.74 ms**  | exact totals & facets                                       |
+| `prefix_typeahead` | **2.60 ms**         | **2.86 ms**  | 1-block cache + zero-alloc sorted merge                     |
+| `faceted`          | **2.87 ms**         | **3.33 ms**  | 0.0% exact facet MAPE                                       |
+| `typo`             | **3.07 ms**         | **3.55 ms**  | SymSpell CSR + char-mask (down 10× from pre-Wave-1 35.7 ms) |
+| `keyword_broad`    | **3.25 ms**         | **3.63 ms**  | contiguous posting cache + Block-Max WAND                   |
+| `synonym`          | **3.56 ms**         | **3.56 ms**  | exact post-filter OR fallback                               |
+
+**Auxiliary operations (198,646 real documents):**
+
+- **Columnar rollups (`computeRollups`)**: 1D + 2D (`1,167` groups) + `1d` / `7d` / `30d` rolling windows in
+  **33.6 ms** (0 D1 ops).
+- **Compressed BlobPacks (`BlobPackWriter` / `BlobPackReader`)**: 512 real HTML descriptions → **7.28× compression**,
+  **512× fewer R2 Class A PUTs (1 PUT)**, 1 Range GET of 2.8 KB, 100% byte-exact.
+
 ## Segments backend (R2)
 
 The [`segments`](segments-design.md) backend on Cloudflare: 10M and 100M synthetic job postings (same generator,

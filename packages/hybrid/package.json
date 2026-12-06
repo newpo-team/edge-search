@@ -1,6 +1,6 @@
 {
   "name": "@edge-search/hybrid",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Hybrid (keyword + vector) search for edge-search: wraps any keyword index with Cloudflare Vectorize, Workers AI or your own embeddings, and reciprocal rank fusion.",
   "license": "MIT",
   "type": "module",
@@ -19,7 +19,7 @@
   ],
   "repository": {
     "type": "git",
-    "url": "https://github.com/OWNER/edge-search.git",
+    "url": "https://github.com/newpo-team/edge-search.git",
     "directory": "packages/hybrid"
   },
   "exports": {

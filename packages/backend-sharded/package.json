@@ -1,6 +1,6 @@
 {
   "name": "@edge-search/sharded",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Scatter-gather edge-search backend over N shards (D1 databases, Durable Objects or any SearchIndex).",
   "license": "MIT",
   "type": "module",
@@ -17,7 +17,7 @@
   ],
   "repository": {
     "type": "git",
-    "url": "https://github.com/OWNER/edge-search.git",
+    "url": "https://github.com/newpo-team/edge-search.git",
     "directory": "packages/backend-sharded"
   },
   "exports": {

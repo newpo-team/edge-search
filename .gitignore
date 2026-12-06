@@ -5,6 +5,7 @@ coverage/
 .dev.vars
 *.log
 bench/data/
+bench/visajobs/data/
 bench/.local/
 bench/results/raw/
 *.sqlite

@@ -6,22 +6,49 @@ All packages share one version.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-06
+
 ### Added
 
-- **`@edge-search/segments`**: a backend for 100M+ documents — immutable index segments in R2, queried from Workers
-  with ranged GETs only and a bounded amount of memory per query (page budget + a few decoded blocks; proven by a
-  test). Block-max (superblock + block) and MaxScore pruning, dense keyword terms as bitmaps, numeric range filters as
-  trie postings, narrow doc-value columns with zone maps, global BM25 statistics, filters / facets / sorting / typos /
-  prefixes / phrases / synonyms / boosts / geo / highlights / cursors (passes the contract suite; ties and empty
-  queries newest first). Writes add small segments + tombstones and swap a versioned manifest pointer with a
-  conditional put; tiered adjacent-only merges (`compact()`), `gc()`, offline builds (`buildSegments`, `es-segments`
-  CLI: build / attach / compact / merge / gc / info, spill runs, multi-segment) and an HTTP store protocol so offline
-  builds upload through a Worker binding. Pages are cached in an isolate LRU and the Cache API. Measured at 10M and
-  100M documents on R2 ([benchmarks](docs/benchmarks.md#segments-backend-r2)). See
-  [docs/segments-design.md](docs/segments-design.md).
-- Worker: `backend: 'segments'` indexes, `/v1/indexes/:name/store/…` for offline builds, cron compaction + gc.
-- `bench/segments`: benchmark Worker, batch-container build script, runner, CPU attribution from Workers analytics,
-  report.
+- **`@edge-search/segments` Format v2** (`SegmentsV2Index`, subpath `@edge-search/segments/v2`, and all building blocks
+  re-exported from `@edge-search/segments`):
+  - 1–2 file immutable segment format (`.eseg` + `.docs`, or 1 inline `.eseg` for small deltas ≤ 2,048 docs → 3 R2 Class
+    A ops per churn batch) with inline `CURRENT` manifest (`1 GET` cold open, atomic `etagMatches` swap, immutable CDN
+    cache headers).
+  - Compact encodings: **BP128** bitpacked postings with L0/L1 block-max skips and `u8` quantized BM25 `tfn` (strictly
+    positive IDF floor preventing boost sign inversion); **Roaring bitmaps** (`Array` / `Bitmap` / `Run`) for dense
+    keyword filters, geo cells, and tombstones; interleaved auto-packed facet lanes (~3 B/doc for 6 facets) + wide
+    multi-valued columns; auto-narrowed sortable columns (`U16`/`U32`/`I32`/`F64`/`Str`/`Mixed`) with 4,096-doc zone
+    maps, `f32` geo, and precomputed `ord.<key>` secondary sort permutations (100% `sortExact: true`).
+  - Zero-dependency pure-TypeScript synchronous RFC 1951 **`inflateRawSync`** (~80–150 µs/block vs ~660 µs Web
+    `DecompressionStream`) + per-doc framed 32-doc `.docs` blocks (`LazyDocBlock`) parsing only requested hit slots.
+  - Hot-Header compact binary **`TypoVocabV2`** with length-bucketed 31-bit char-mask cold scanning and lazy TypedArray
+    CSR **SymSpell** (`d=1`, `d=2`) for ~0.2 ms warm typo queries (including first-letter typos, 0 extra R2 RTTs).
+  - Decoupled 3-phase execution (`executeSearchV2`) + zero-allocation synchronous TypedArray kernel (`KernelV2`) with
+    Block-Max WAND / MaxScore, primary-sort early-exit, per-term 1-block caching, zero-alloc multi-part sorted merge,
+    and zero-closure Roaring facet histogramming.
+  - **Unified O(1) LRU `SharedPageCacheV2`** accounting for both raw `ArrayBuffer` pages and decoded views (columns,
+    bitmaps, contiguous hot postings, `LazyDocBlock`s) under a single strict `maxBytes` cap, protecting pinned Hot
+    Headers; verified under `node --max-old-space-size=96` (86.8 MB peak on 198,646 real docs).
+  - **Zero-Worker Browser / Edge CDN client (`openCdnSearchIndex`)** over canonical page-aligned `httpChunkStore`
+    (64 KiB / 256 KiB aligned `Range` chunks, 95.16% CDN PoP hit rate across 50 cold browser sessions, 6.13 MB browser
+    RAM).
+  - **Columnar rollups (`computeRollups`, `computeMultiSegmentRollups`, `mergeRollups`, `rollupViewFromEseg`)**:
+    single-pass 1D/ND group-by, distinct cardinalities, and rolling time-window histograms with zero DB ops.
+  - **Compressed Blob Packs (`BlobPackWriter`, `BlobPackReader`, `EBPK1`)**: content-addressed 32–128-blob compressed
+    packs slashing R2 Class A writes 50×–500× with 1-Range-GET pointer reads.
+  - Lifecycle helpers: `upsertChanged()`, tiered `compact()`, `gc()`, `clear()`, `stats()`, and `es-segments` CLI
+    `--format v2` support (`build` / `info` / `compact` / `gc`).
+- **`@edge-search/segments` Format v1** (`SegmentsIndex`, preserved intact): immutable index segments in R2 for 100M+
+  documents, ranged GETs with bounded memory, block-max / MaxScore pruning, offline builder CLI (`es-segments`), and
+  Worker HTTP store protocol (`handleStoreRequest`). Measured at 10M and 100M documents on R2
+  ([benchmarks](docs/benchmarks.md#segments-backend-r2)). See [docs/segments-design.md](docs/segments-design.md).
+- **Worker (`@edge-search/worker`)**: `backend: 'segments-v2'` (and `backend: 'segments'` with `segments: { version: 2 }`)
+  alongside `backend: 'segments'` (v1), `/v1/indexes/:name/store/…` for offline builds, and cron compaction + GC.
+- **Benchmarks & verification**: `bench/visajobs` real-corpus (198,646 docs) exact-oracle verification suite (Baseline A
+  2-shard D1 vs Baseline B `segments` v1 vs Format v2 Worker & Zero-Worker CDN, unseen adversarial audit, hard memory
+  verifier, zero-free-tier cost model), `bench/segments` 10M/100M suite, and `v2-relevance.test.ts` relevance regression
+  gates (`NDCG@10 = 0.921–0.923` main, `0.890` first-letter typos, boosts + exact geo).
 - THIRD_PARTY_NOTICES: tinyqueue (ISC), ported for the segments top-k heap; design references (Lucene, Tantivy,
   block-max WAND / MaxScore, Pagefind).
 
@@ -233,7 +260,8 @@ First release.
 - `filters` accept `{ any }`, `{ all }`, `{ not }` and ranges besides arrays (arrays still mean "all of").
 - Memory snapshots use format v2 (older snapshots are rebuilt from the source automatically).
 
-[Unreleased]: https://github.com/OWNER/edge-search/compare/v0.3.0...HEAD
-[0.3.0]: https://github.com/OWNER/edge-search/compare/v0.2.0...v0.3.0
-[0.2.0]: https://github.com/OWNER/edge-search/compare/v0.1.0...v0.2.0
-[0.1.0]: https://github.com/OWNER/edge-search/releases/tag/v0.1.0
+[Unreleased]: https://github.com/newpo-team/edge-search/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/newpo-team/edge-search/compare/v0.3.0...v0.4.0
+[0.3.0]: https://github.com/newpo-team/edge-search/compare/v0.2.0...v0.3.0
+[0.2.0]: https://github.com/newpo-team/edge-search/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/newpo-team/edge-search/releases/tag/v0.1.0

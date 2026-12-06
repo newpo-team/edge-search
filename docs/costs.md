@@ -47,7 +47,8 @@ The first 50M rows written per month are included: ≈ 10M new documents per mon
 | D1                                       | $1.34 (beyond 5 GB included)      |
 | Durable Object SQLite                    | $0.36                             |
 | R2 snapshot / export (gzip ≈ 0.3 KB/doc) | $0.005                            |
-| R2 segments index (0.41 KB/doc)          | $0.006                            |
+| R2 segments v1 index (0.41 KB/doc)       | $0.006                            |
+| R2 segments v2 index (0.21 KB/doc)       | $0.003                            |
 
 ## Queries
 
@@ -73,7 +74,49 @@ answering 10M keyword queries a month on 4 shards reads ≈ 42 billion rows: ≈
 that is busy continuously costs ≈ 0.125 GB × 2.6M s ≈ 324k GB-s ≈ $4 per month, so duration is bounded by
 ≈ $4 per shard-month at high query rates (and much less at low rates).
 
-## Segments backend (R2)
+## Segments Format v2 (R2 & CDN)
+
+Format v2 (`SegmentsV2Index` and `openCdnSearchIndex`) dramatically reduces storage (`206 B/doc` on 198,646 real job
+postings — 4.3× smaller than D1), incremental write ops (`3` R2 Class A ops per churn batch vs `32` in v1 and `4.67` D1
+rows written/upsert), Worker CPU (`2.80 ms` p50 / `5.65 ms` avg Zipf vs `26.7 ms` / `46.3 ms` in v1), and R2 Class B
+reads (`0.21` GETs/query at `99.2%` Zipf hit rate; `95.16%` CDN PoP hit rate in Zero-Worker browser mode).
+
+### Included allowances vs zero-free-tier list prices
+
+- **With Workers Paid ($5/month) allowances** (10M Worker requests, 30M CPU-ms, 10 GB-month R2 storage, 1M R2 Class A,
+  10M R2 Class B per month): a 1.14M-doc Format v2 index (~235 MB in R2) serving 540k–5M queries/month pays **$0
+  incremental** beyond the $5/month plan.
+- **At zero-free-tier list prices** (every single operation billed from op #1, no free-tier credit deducted — the
+  honest marginal cost at scale), projected from our 198,646-doc real job-board measurements (`bench/visajobs/`) to
+  1.14M documents:
+
+| Cost View & Configuration                                                    | 540k q/mo               | 10M q/mo                  | 100M q/mo                  | Ratio vs D1 2-shard                            |
+| ---------------------------------------------------------------------------- | ----------------------- | ------------------------- | -------------------------- | ---------------------------------------------- |
+| **Baseline A: D1 2-shard (measured)**                                        | $16.63/mo ($30.80/M)    | $114.90/mo ($11.49/M)     | ~$1,040/mo (~$10.40/M)     | 1× (baseline)                                  |
+| **Baseline B: Segments v1 Worker-Embedded (Zipf)**                           | $3.44/mo                | $58.72/mo ($5.87/M)       | ~$584/mo (~$5.84/M)        | 2×–4.8×                                        |
+| **View A: V2 Worker-Embedded (Zipf)**                                        | **$0.296/mo** ($0.55/M) | **$3.97/mo** ($0.397/M)   | **$38.92/mo** ($0.389/M)   | **56×** @ 540k · **29×** @ 10M                 |
+| **View B: V2 Standalone Worker HTTP** _(incl. $0.30/1M CF request floor)_    | $0.458/mo ($0.85/M)     | **$6.97/mo** ($0.697/M)   | **$68.92/mo** ($0.689/M)   | **17×** @ 10M _(req floor)_                    |
+| **View C: Zero-Worker CDN — Daily compaction, 64K / 256K, Tiered (8 PoPs)**  | **$0.414 / $0.181/mo**  | **$0.041 / $0.018 / 1M**  | **$0.0041 / $0.0018 / 1M** | **278×–635×** @ 10M · **2,500×–5,700×** @ 100M |
+| **View C: Zero-Worker CDN — Weekly compaction, 64K / 256K, Tiered (8 PoPs)** | **$0.100 / $0.066/mo**  | **$0.010 / $0.0066 / 1M** | **$0.0010 / $0.0007 / 1M** | **166×–251×** @ 540k · **1,149×–1,740×** @ 10M |
+| **View C: Zero-Worker CDN — Weekly compaction, 256K, 50 PoPs (no Tiered)**   | **$0.212/mo**           | **$0.021 / 1M**           | **$0.0021 / 1M**           | **78×** @ 540k · **542×** @ 10M                |
+
+**Key architectural cost takeaways:**
+
+1. **Standalone Worker floor**: any search endpoint served through its own Cloudflare Worker pays an irreducible
+   **$0.30 / 1M requests** Cloudflare Workers request fee (View B), capping standalone Worker cost reductions at ~17×–35×
+   vs D1. Embedding `SegmentsV2Index` inside an existing Worker (View A) removes the extra request fee (`$0.397/1M` at
+   10M/mo, 29×–56× cheaper than D1).
+2. **Zero-Worker CDN breaks the Worker request floor**: serving immutable, page-aligned 64 KiB / 256 KiB Format v2
+   chunks directly from an R2 Custom Domain via `openCdnSearchIndex` moves query execution to the client and turns
+   Cloudflare's CDN PoPs into the read cache. R2 egress is $0, so cost is bounded strictly by worst-case immutable chunk
+   PoP fills after each compaction (weekly base compaction + compact hourly/15-min deltas cuts marginal cost past
+   **1,000× cheaper than D1** at ≥ 10M queries/month).
+3. **Auxiliary DB & write savings**: `computeRollups` computes 1D/ND group-by and rolling time-window analytics over
+   columnar segments with **0 D1 ops** (33.6 ms over 198.6k docs), and `BlobPackWriter` packs variable-size auxiliary
+   payloads (e.g. HTML descriptions) into immutable compressed blocks (**7.28× compression**, **512× fewer R2 Class A
+   PUTs**).
+
+## Segments backend v1 (R2)
 
 Prices checked on developers.cloudflare.com on 2026-12-03: R2 Standard storage $0.015 / GB-month (10 GB-month
 included), Class A $4.50 / million (writes, lists, multipart parts; 1M included), Class B $0.36 / million (reads; 10M
