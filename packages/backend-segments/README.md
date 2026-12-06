@@ -108,6 +108,21 @@ const res = await jobs.search({
 
 Measured across 50 cold browser sessions on 198,646 real job postings, canonical aligned chunks achieve **95.16% CDN PoP hit rate** with **6.13 MB** browser memory.
 
+### Security & Data Exposure (Zero-Worker CDN vs. Worker-Embedded)
+
+> **Zero-Worker CDN (`openCdnSearchIndex` / `httpChunkStore`) exposes the entire public index to clients**: every
+> indexed token, dictionary term, filter/facet/sort/geo column (`.eseg`), and every stored document field (`.docs`) is
+> publicly downloadable over HTTP Range requests.
+>
+> - **Never index private, multi-tenant, PII, or internal fields** in a public CDN segment.
+> - **Bulk scrapers can fetch the entire public catalog directly** without passing through Worker rate limits or
+>   API-key gates.
+> - **No R2 credentials, Worker secrets, or unindexed objects** in separate private buckets are exposed.
+>
+> **When data is private, authenticated, or scrape-sensitive**: run **`SegmentsV2Index` Worker-Embedded** over a
+> **private R2 binding** (`r2StoreV2(env.INDEX)` with no public custom domain), keeping all index bytes strictly
+> server-side behind your Worker's auth, WAF, and bot policy.
+
 ## Offline builds & CLI (`es-segments`)
 
 Build, inspect, compact, and garbage-collect segments from Node (local directory or Worker HTTP store):

@@ -140,6 +140,24 @@ const jobs = openCdnSearchIndex('https://cdn.example.com/search', schema, { name
 const res = await jobs.search({ q: 'software engineer', filters: { state: 'CA' }, facets: ['state'] });
 ```
 
+### Security & Data Exposure (Zero-Worker CDN vs. Worker-Embedded)
+
+> **Public data only for Zero-Worker CDN**: `openCdnSearchIndex` / `httpChunkStore` fetches `.eseg` and `.docs` chunks
+> directly from your public R2 Custom Domain CDN. That means **the entire published index is publicly readable by any
+> client** — every indexed token, dictionary term, filter/facet/sort/geo column (`.eseg`), and every stored document
+> field (`.docs`) can be downloaded over HTTP:
+>
+> - **Never index private, multi-tenant, PII, or internal fields** into a public CDN segment. Strip non-public fields
+>   before building segments.
+> - **Bulk scraping bypasses Worker gates**: because queries do not hit a Worker, scrapers can download the full public
+>   catalog directly without passing through Worker API-key checks, per-user rate limits, or custom bot rules.
+> - **What is _not_ leaked**: R2 credentials, Worker secrets, write paths, and objects in separate private buckets are
+>   never exposed to the browser.
+>
+> **Private, authenticated, or scrape-sensitive data?** Run **`SegmentsV2Index` Worker-Embedded** against a **private
+> R2 binding** (`r2StoreV2(env.INDEX)` with no public R2 custom domain). All segment bytes remain strictly server-side
+> behind your Worker's auth, tenant filters, WAF, and rate limits.
+
 `@edge-search/segments` also ships `computeRollups` / `computeMultiSegmentRollups` (single-pass columnar 1D/ND group-by & rolling time-window analytics with zero DB ops) and `BlobPackWriter` / `BlobPackReader` (content-addressed compressed blob packs for auxiliary HTML/JSON payloads).
 
 A whole search service instead? Deploy [`@edge-search/worker`](docs/worker.md) (supporting `d1`, `durable-object`, `memory`, `segments`, and `segments-v2` / `segments` with `version: 2`) and call it over a service binding:
