@@ -643,4 +643,59 @@ describe('appendDeltaV2, tombstones, compactV2, gcV2 & clearIndexV2', () => {
     expect(live.length).toBe(19);
     expect(live.some((x) => x.doc.id === 'item-7')).toBe(false);
   });
+
+  it('compacts >130k documents without hitting V8 Math.min argument stack limits', async () => {
+    const { deflateRawSync, inflateRawSync } = await import('node:zlib');
+    const tinySchema = resolveSchema({
+      id: 'id',
+      fields: { t: { weight: 1 } },
+      sortable: ['p'],
+    });
+    const store = memoryStoreV2();
+    const compress = async (b: Uint8Array) => deflateRawSync(b, { level: 1 });
+    const decompress = async (b: Uint8Array) => inflateRawSync(b);
+
+    // 130,000 docs across 2 segments exceeds V8's ~120k Function.prototype.apply / spread arg limit
+    const mkBatch = (start: number, count: number) => {
+      const out = new Array<{ id: string; t: string; p: number }>(count);
+      for (let i = 0; i < count; i++) {
+        const id = start + i;
+        out[i] = { id: String(id), t: 'a', p: id };
+      }
+      return out;
+    };
+
+    await appendDeltaV2({
+      schema: tinySchema,
+      store,
+      prefix: 'big',
+      name: 'big',
+      upserts: mkBatch(0, 65_000),
+      compress,
+    });
+    await appendDeltaV2({
+      schema: tinySchema,
+      store,
+      prefix: 'big',
+      name: 'big',
+      upserts: mkBatch(65_000, 65_000),
+      compress,
+    });
+
+    const res = await compactV2({
+      schema: tinySchema,
+      store,
+      prefix: 'big',
+      name: 'big',
+      forceAll: true,
+      compress,
+      decompress,
+    });
+
+    expect(res.compacted).toBe(true);
+    expect(res.manifest.docs).toBe(130_000);
+    expect(res.manifest.segments.length).toBe(1);
+    expect(res.segment!.stampMin).toBe(0);
+    expect(res.segment!.stampMax).toBe(129_999);
+  }, 30_000);
 });

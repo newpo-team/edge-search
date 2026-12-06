@@ -1340,7 +1340,11 @@ export async function compactV2(opts: CompactV2Options): Promise<CompactV2Result
   let built: BuiltSegmentV2 | null = null;
   if (docById.size > 0) {
     const newSegId = `${segNameV2(m0.nextSegment)}-${nonceV2()}`;
-    const minStamp = Math.min(...[...docById.values()].map((v) => v.stamp));
+    let minStamp = Infinity;
+    for (const v of docById.values()) {
+      if (v.stamp < minStamp) minStamp = v.stamp;
+    }
+    if (!Number.isFinite(minStamp)) minStamp = 0;
     let resolvedSecondary = opts.secondaryOrders;
     if (resolvedSecondary === undefined) {
       const inheritedKeys = new Set<string>();
