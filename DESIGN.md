@@ -1,91 +1,134 @@
-# edge-search — design (draft, 2026-11-18)
+# edge-search — Architecture & Format v2 Design
 
-> **Status (2026-11-18):** implemented as the monorepo in this repository — `memory`, `sqlite` (D1 + Durable Object
-> SQLite, FTS5 verified in DOs), `sharded` and the deployable `worker`; `segments` and the `vector` add-on are designed
-> only (docs/segments-design.md, docs/roadmap.md). Current architecture: docs/architecture.md. This file is the original
-> internal design draft (it names internal products) — remove or rewrite it before publishing the repository.
+Serverless full-text (and optional hybrid vector) search for Cloudflare Workers, browsers, and Node — backed directly by
+Cloudflare R2, D1, or Durable Object SQLite with **no always-on search server**. Every backend implements the same
+`@edge-search/core` `SearchIndex<D>` contract.
 
+For detailed runtime internals of `memory`, `sqlite`, `sharded`, and `hybrid`, see
+[docs/architecture.md](docs/architecture.md). For the original Format v1 segments specification, see
+[docs/segments-design.md](docs/segments-design.md).
 
-Internal full-text (+ optional semantic) search for our products, running on Cloudflare Workers with D1 and R2.
-Replaces Meilisearch-style servers (the directory sites died when `search.nattergpt.com` went down).
-Goals: no always-on server, near-zero cost at small scale, scales to millions (then hundreds of millions) of documents,
-one API for every product.
-
-## 1. Why build it
-
-Checked 2026-11-18: nothing open source does this on Workers at scale.
-- lyra.do (Workers + Durable Objects) — old demo, no scale evidence.
-- Orama / MiniSearch — great in memory; Orama's own docs suggest server-side or chunking beyond ~10k docs.
-- Quickwit, Blowfish (turbopuffer API on R2), Nixiesearch — index on object storage (right idea), but each needs its own
-  always-on server.
-- Cloudflare AI Search — managed hybrid, but $0.10 / 1k full-text and $0.75 / 1k hybrid queries ($100–750 per million).
-- Pagefind — prefix-chunked static index fetched on demand: the model for our R2 layout, but build-time only.
-
-## 2. Architecture
+## 1. System Overview
 
 ```
- product Worker ──► edge-search client (same isolate, or a service binding to the search Worker)
-                        │
-          ┌─────────────┼───────────────────────────────┐
-          ▼             ▼                               ▼
-   memory backend   D1 / DO-SQLite FTS5 backend     R2 segment backend (huge corpora)
-   (snapshot in R2) (sharded; source of truth)      (immutable index segments in R2,
-                                                     hot parts cached in Cache API + isolate)
+ Client (Browser / Edge / Worker)
+   ├── Zero-Worker CDN Mode ──► openCdnSearchIndex() ──► Cloudflare CDN PoP ──► R2 Custom Domain (immutable chunks)
+   └── Worker Mode ───────────► @edge-search/worker (HTTP / Service-Binding RPC / Queues / Cron)
+                                  ├── @edge-search/memory   (gzip NDJSON v3 snapshots in R2, ≤ ~50k docs)
+                                  ├── @edge-search/sqlite   (D1 / Durable Object SQLite FTS5)
+                                  ├── @edge-search/sharded  (scatter-gather over N shards)
+                                  ├── @edge-search/segments (immutable R2 segments — Format v2 & v1)
+                                  └── @edge-search/hybrid   (Vectorize + Workers AI RRF wrapper)
 ```
 
-- **Source of truth:** documents in D1 (or the product's own DB) — one row per doc, JSON fields, `updated_at`, `version`.
-- **Index lives in R2:** every index (memory snapshot, segment files, shard manifests) is an immutable, versioned object
-  in R2 (`<index>/<version>/…`). R2: ~$0.015/GB-month, no egress fees.
-- **Query runs in the Worker:** load what the query needs from R2 (Cache API in front, isolate memory for hot parts),
-  score, filter, facet, return.
+### Design Goals
 
-### Backends (same API)
+1. **Zero always-on search infrastructure**: idle indexes cost only object/database storage; no managed cluster to size,
+   patch, or keep warm.
+2. **Bounded memory (128 MB Workers isolate safe)**: no hot query path buffers an entire index or object; all raw pages
+   and decoded structures live inside a single byte-accounted LRU (`SharedPageCacheV2`).
+3. **Zero-compromise search semantics**: BM25 with field weights, strictly positive IDF under boosts, exact filters,
+   exact facets (including disjunctive facets), 100% exact sorts, prefix completion, Damerau-Levenshtein typo tolerance
+   (including first-letter typos), phrases, exclusions, synonyms, geo radius & distance sort, highlights/snippets, and
+   stable cursors.
+4. **CDN-native economics**: immutable, content-addressed, page-aligned binary segments turn Cloudflare CDN PoPs into a
+   distributed read tier so interactive queries can run directly from the browser with zero Worker invocations.
 
-| Backend | Size | How | Notes |
-|---|---|---|---|
-| `memory` | ≤ ~50k docs | Orama/MiniSearch index built from D1, serialized snapshot in R2; each isolate loads it once (version check per request via KV/D1 row) | ~1 ms queries, $0 per query |
-| `sqlite` | ≤ a few million docs per shard | D1 FTS5 (BM25, prefix queries, `trigram` table as typo fallback, `fts5vocab` for "did you mean") | pay per rows read; D1 FTS5 confirmed; verify FTS5 in Durable Object SQLite before using DOs |
-| `sharded` | 10M–100M+ | N shards (D1 DBs or DO-SQLite, ≤10 GB each) by doc-id hash; scatter-gather in parallel, merge by score | global IDF stats optional (per-shard BM25 is close enough) |
-| `segments` | 100M+ / cold archives | Pagefind/Lucene-style immutable segments in R2: term dictionary split by prefix → posting-list chunks → stored fields; WAL in a DO, background compaction to new segments | cheapest at huge scale; build only when needed |
-| `vector` (add-on) | any | Workers AI embeddings + Vectorize; hybrid via reciprocal rank fusion with any keyword backend | "tools like X", intent queries |
+## 2. `@edge-search/segments` Format v2 Architecture
 
-## 3. API (backend-agnostic)
+Format v2 (`packages/backend-segments/src/v2/`) redesigns the R2 segments backend from first principles to cut storage,
+cold I/O round trips, R2 Class A/B operations, and Worker CPU by 10×–1,000×+ over SQLite/D1 and Format v1 while
+improving ranking accuracy and keeping 100% generic, schema-driven execution.
 
-```ts
-const idx = await openIndex(env, 'directory:video', schema)   // schema: fields + weights, filterable, facets, sortable
-await idx.upsert(docs); await idx.remove(ids)                 // writes go to D1, index rebuild/segment append async
-const r = await idx.search({ q, filters, facets, sort, page, limit, fuzzy, prefix })
-// → { hits: [{ id, score, doc, highlights }], facets: { field: { value: count } }, total, took, version }
-await idx.snapshot()                                          // memory backend: write snapshot to R2
-```
+### 2.1 File Layout & Atomic Commits (`format.ts`, `builder.ts`)
 
-## 4. Features to match Meilisearch
-- Relevance: BM25 + field weights (name > title > tags > description), tie-break by popularity/recency.
-- Search-as-you-type: prefix matching on the last term.
-- Typos: fuzzy (edit distance 1–2 by term length) in memory; trigram fallback + vocab suggestions in SQLite.
-- Filters + facet counts: exact on memory/sqlite; for very broad queries on huge corpora, precomputed facet counts.
-- Highlights/snippets, stop words, synonyms (per-index list), multilingual tokenizers (CJK via Intl.Segmenter).
+Each immutable segment consists of **1–2 objects** (down from ~12 files/segment in Format v1):
 
-## 5. Write path / freshness
-- Small indexes: on write, bump `version` in D1; a Queue/cron rebuilds the snapshot in R2; isolates reload on the next
-  request that sees a newer version (seconds).
-- SQLite: FTS5 triggers keep the index in step with the table (immediately consistent).
-- Segments: WAL in a Durable Object (searchable immediately) + periodic compaction into R2 segments.
+- **`<prefix>/CURRENT`**: single JSON `InlineManifestV2` object read in **1 GET** (no pointer → manifest hop). Holds
+  `generation`, live `docs`, segment list with sizes, `hotHeaderLen`, and inline tombstones (spilling to `.del` only
+  above 16 KiB). Swapped atomically via conditional `etagMatches` PUT.
+- **`<prefix>/seg/<id>.eseg`**: self-contained index file with `Cache-Control: public, max-age=31536000, immutable`:
+  - **Hot Header (`[0, hotHeaderLen)`)**: fetched in **1 parallel Range GET** on cold start and pinned in isolate cache.
+    Embeds `meta` (schema, weights, primary sort, field stats), section directory, `dict_idx` (2-level dictionary root),
+    `zones` (4,096-doc min/max zone maps), `fv` (facet value tables + exact corpus-wide totals), `docx` (32-doc block
+    byte offsets up to 512 KiB ≈ 2M docs), `ids_idx` (sorted ID page index), and `typo` (compact front-coded binary
+    vocabulary up to 1 MiB).
+  - **Body sections**: `dict_leaves` (4 KiB front-coded leaves), `post` (BP128 text postings + Roaring/BP128 keyword &
+    geo postings), `col_facets` (interleaved auto-packed facet lanes), `col_f.*` / `col_fm.*` (wide/multi-valued facets),
+    `col_s.*` / `sv.*` (auto-narrowed sortable columns + string tables), `col_geo` (`f32` lat/lng pairs), `ord.*`
+    (precomputed secondary sort permutations), `col_stamp` (only when non-dense), `ids` (sorted dual-53-bit-hash table),
+    and optional inline `docs` (`inlineDocs: true` for deltas ≤ 2,048 docs → **2 R2 PUTs per delta**, 3 Class A ops
+    total including manifest swap).
+- **`<prefix>/seg/<id>.docs`** (standalone `EDOC2` file for larger base segments): 32-doc compressed blocks + trailing
+  `docx` offset table.
 
-## 6. Cost sketch (prices from memory — verify against Cloudflare's pricing pages before relying on them)
-- memory: R2 storage for snapshots (cents), $0 per query beyond the Worker request.
-- 5M docs on sqlite: 2–4 shards, storage ≈ $1–5/month, ≈ a few thousand rows read per query ≈ $0.00001/query
-  (≈ $10 per million queries).
-- vs Cloudflare AI Search $100–750 per million queries; vs a Meilisearch server $50–300/month.
+### 2.2 Encodings & Data Structures
 
-## 7. Open questions / to verify
-1. FTS5 availability in Durable Object SQLite (D1 confirmed).
-2. D1 per-database size limit today (docs vs third-party reports differ; plan for ≤10 GB per shard).
-3. Isolate memory headroom (128 MB) for memory snapshots — cap memory backend by snapshot size, not doc count.
-4. Cold-start cost of loading a snapshot from R2 (measure; keep snapshots ≤ ~5–10 MB compressed).
+| Component       | Module        | Representation & Key Property                                                                                   |
+| --------------- | ------------- | --------------------------------------------------------------------------------------------------------------- |
+| Text postings   | `bp128.ts`    | 128-doc **BP128** bitpacked doc deltas + field masks + `u8` quantized BM25 `tfn` + **L0 (64-block) / L1** skip tables with exact block-max impact bounds |
+| Filter/del sets | `roaring.ts`  | **Roaring bitmaps** (`Array` / `Bitmap` / `Run` containers) with zero-alloc AND/OR/ANDNOT, `nextSetBit`, and `toDenseBitset` |
+| Dictionary      | `dict.ts`     | Flat 2-level UTF-8 front-coded leaves (~4 KiB) with 16-entry restart points searched directly on raw bytes (zero `TextDecoder` on misses) |
+| Typo index      | `dict.ts`     | Length-bucketed 31-bit char-mask cold scan (~0.5 ms) + lazy TypedArray CSR **SymSpell** (`d=1` & `d=2`, ~0.01 ms warm, 0 extra RTTs) |
+| Packed facets   | `columns.ts`  | Auto-packed sub-byte / 1B / 2B interleaved record array (e.g. 6 facets in ~3 B/doc) + wide `u32` multi-valued overflow; zero-closure container histogramming |
+| Sortables & geo | `columns.ts`  | Auto-narrowed `U16`/`U32`/`I32`/`F64`/`Str`/`Mixed` columns, 4,096-doc `ZoneMap`s, `f32` geo (<0.002 km vs WGS84 `distanceKm`), and `ord.<key>` `u32[]` permutations |
+| Stored docs     | `columns.ts`  | Schema-key-stripped bitmask tuples framed (`0x02` u16 / `0x03` u32) inside 32-doc `deflate-raw` blocks; **lazy per-slot `JSON.parse`** (`LazyDocBlock`) |
+| Sync inflate    | `inflate.ts`  | Pure-TypeScript zero-dependency RFC 1951 `inflateRawSync` (stored, fixed & dynamic Huffman with 9-bit/6-bit tables; ~80–150 µs/block vs ~660 µs Web `DecompressionStream`) |
 
-## 8. Plan
-1. Now: interface + `memory` backend, used by the directory sites (~/dev/directory, branch `cf-rewrite`).
-2. Next: `sqlite` backend on D1 + benchmark with a few million synthetic docs (latency p50/p95, rows read, cost).
-3. Then: `sharded` + `vector` add-on; `segments` only when a product needs 100M+.
-4. Adopt in more applications (catalogue search, tool directories, site lookup).
+### 2.3 Decoupled 3-Phase Execution & Zero-Alloc Kernel (`engine.ts`, `kernel.ts`)
+
+To eliminate `async`/`await` overhead inside inner posting loops and minimize cold R2 RTTs:
+
+1. **Phase 1 (Hot Headers + Super-Coalesced Wave 2)**:
+   - Wave 1 loads `<prefix>/CURRENT` and any uncached `.eseg` Hot Headers (`ParsedSegmentV2` is reused across warm
+     queries with zero re-decoding via `withEntry()`).
+   - Wave 2 coalesces `dict_leaves` + `prefix` leaves + all required columns (`col_facets`, `col_s.*`, `col_geo`,
+     `ord.*`, external `.del`) into **one parallel `prefetchMany`** wave (skipping anything already in the decoded
+     cache).
+2. **Phase 2 (Postings Wave → 100% Synchronous Kernel)**:
+   - Prefetches any uncached `post` ranges in one parallel wave, then executes `KernelV2` synchronously with zero
+     Promises and reusable TypedArray scratch buffers:
+     - Roaring filter algebra + zone-skipped range/geo filters.
+     - Single-pass exact facet counting (or O(1) Hot-Header `fv` totals on clean unfiltered queries).
+     - Adaptive **100% exact sorting** (`sortExact: true`): O(K) docID walk when matching `primarySort`, adaptive
+       crossover to `ord.<key>` permutation walk with O(log N) cursor binary search, or primitive Top-K heap + ZoneMap
+       pruning.
+     - Block-Max WAND / MaxScore with per-term 1-block cache (`decodeBlockCached`) and zero-alloc linear sorted merge
+       for multi-part prefix/synonym/typo clauses, primary-sort early-exit on text+sort queries, and strictly positive
+       IDF (`Math.max(1e-6, idf(...))`) so boosted BM25 scores never sign-invert.
+3. **Phase 3 (Page-Aligned `.docs` Hydration)**:
+   - Reads `[start, end]` offsets synchronously from Hot-Header `hotDocx` (0 RTTs), checks `SharedPageCacheV2` for
+     cached `LazyDocBlock`s, fetches misses via canonical page-aligned `readAlignedMany`, inflates synchronously with
+     `inflateRawSync`, and `JSON.parse`s only the specific hit slots before highlighting and encoding stamp cursors.
+
+### 2.4 Canonical Page-Aligned CDN Caching & Memory Budgeting (`store.ts`, `client.ts`)
+
+- **`httpChunkStore` (`alignChunks: true`, default 64 KiB, configurable e.g. 256 KiB)** and **`PageReaderV2.readAlignedMany`**
+  map every read onto fixed canonical byte boundaries (`Range: bytes=0-65535`, `65536-131071`, …). Distinct queries
+  reading different offsets within the same chunk hit the **exact same Cloudflare Cache API and CDN PoP cache key**,
+  delivering **95.16% CDN PoP hit rate** across cold browser sessions and **99.2% Zipf hit rate** in Workers.
+- **`SharedPageCacheV2`** enforces a single unified `maxBytes` cap (`retainedBytes + decodedBytes <= maxBytes`) via an
+  intrusive O(1) doubly-linked LRU across raw pages, decoded columns/bitmaps/postings, and `LazyDocBlock`s, protecting
+  pinned Hot Headers from eviction.
+
+### 2.5 Columnar Rollups & Compressed Blob Packs (`rollup.ts`, `blob-pack.ts`)
+
+- **`computeRollups` / `computeMultiSegmentRollups`**: generic single-pass 1D/ND group-by counts, distinct
+  cardinalities, and rolling time-window histograms over Format v2 columnar slices (replacing SQLite rollup triggers
+  and full-table scans).
+- **`BlobPackWriter` / `BlobPackReader` (`EBPK1`)**: content-addressed compressed block packs (32–128 blobs per
+  `deflate-raw` block) that cut R2 Class A writes 50×–500× while supporting 1-Range-GET pointer reads.
+
+## 3. Verified Results Summary
+
+Measured on 198,646 real job postings against an exact reference oracle (full methodology & tables in
+[docs/benchmarks.md](docs/benchmarks.md) and [docs/costs.md](docs/costs.md)):
+
+- **Storage**: `40.9 MB` (`206 B/doc`, 4.3× smaller than D1 `176.5 MB`).
+- **Warm Zipf(0.9) latency**: `2.36 ms` p50 / `7.15 ms` p95 local (`5.49 ms` CF-calibrated p50; `2.80 ms` CPU p50).
+- **Oracle accuracy**: `0.9933` NDCG@10 (`0.9959` unseen adversarial), `100.0%` exact sorts, `0` filter violations,
+  `0.0%` total & facet MAPE.
+- **Memory**: `26.3 MB` V8 heap + `60.4 MB` ArrayBuffers = `86.8 MB` peak under `--max-old-space-size=96` (compliant
+  with 128 MB Workers isolates); `6.13 MB` in browser CDN mode.
+- **Cost (zero free-tier list prices, 1.14M-doc scale)**: `$0.296/mo` Worker-embedded at 540k q/mo (56× cheaper than D1
+  `$16.63/mo`), down to `$0.0066–$0.041/1M` @ 10M q/mo and `$0.0007–$0.0041/1M` @ 100M q/mo in Zero-Worker CDN mode.

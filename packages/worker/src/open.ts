@@ -17,13 +17,55 @@ import { openMemoryIndex } from '@edge-search/memory';
 import { ShardedIndex, type Shard } from '@edge-search/sharded';
 import { d1Driver, SqliteIndex, type D1Like, type MovePair } from '@edge-search/sqlite';
 import type { HybridConfig, IndexConfig, MemoryIndexConfig, SearchWorkerEnv, SegmentsIndexConfig } from './config.js';
-import { r2Store, SegmentsIndex, SharedPageCache, type CacheLike, type R2Like } from '@edge-search/segments';
+import {
+  loadDocsV2,
+  loadSegmentsV2,
+  loadTombstonesV2,
+  r2Store,
+  r2StoreV2,
+  SegmentsIndex,
+  SegmentsV2Index,
+  SharedPageCache,
+  SharedPageCacheV2,
+  type CacheLike,
+  type CacheLikeV2,
+  type R2Like,
+  type R2LikeV2,
+} from '@edge-search/segments';
 import type { SearchShard, ShardSpec } from './shard.js';
+
+/** Format v2 tuning options accepted under `segments` (with `version: 2`) or `backend: 'segments-v2'`. */
+export interface SegmentsV2WorkerTuning {
+  version?: 2;
+  format?: 2;
+  pageSize?: number;
+  budget?: number;
+  maxGet?: number;
+  coalesceGap?: number;
+  sharedCache?: number;
+  cacheApi?: boolean;
+  manifestTtlMs?: number;
+  countLimit?: number;
+  facetWindow?: number;
+  maxPrefixExpansions?: number;
+  minPrefixLength?: number;
+  inlineDocsMaxDocs?: number;
+  inlineTombstoneMaxBytes?: number;
+}
+
+/** Explicit Format v2 segments config accepted by `openConfigured`. */
+export interface SegmentsV2IndexConfig extends Omit<SegmentsIndexConfig, 'backend' | 'segments'> {
+  backend: 'segments-v2';
+  segments?: SegmentsV2WorkerTuning;
+}
+
+/** Union of all worker index configs supported by `openConfigured`. */
+export type OpenableIndexConfig = IndexConfig | SegmentsV2IndexConfig;
 
 /** An index plus the admin operations the HTTP API and cron need, whatever the backend. */
 export interface OpenedIndex {
   name: string;
-  config: IndexConfig;
+  config: OpenableIndexConfig;
   index: SearchIndex<Doc>;
   shardCount: number;
   stats(): Promise<Record<string, unknown>>;
@@ -75,7 +117,11 @@ export function forget(name: string): void {
  * Opens (or reuses) an index. Durable Object stubs and D1 sessions belong to the request that created them, so
  * those layouts are rebuilt per call (cheap: no I/O); D1 and memory indexes are kept per isolate.
  */
-export async function openConfigured(env: SearchWorkerEnv, name: string, config: IndexConfig): Promise<OpenedIndex> {
+export async function openConfigured(
+  env: SearchWorkerEnv,
+  name: string,
+  config: OpenableIndexConfig,
+): Promise<OpenedIndex> {
   if (config.backend === 'durable-object') return build(env, name, config);
   const key = JSON.stringify(config);
   const hit = cache.get(name);
@@ -86,7 +132,7 @@ export async function openConfigured(env: SearchWorkerEnv, name: string, config:
   return opened;
 }
 
-async function build(env: SearchWorkerEnv, name: string, config: IndexConfig): Promise<OpenedIndex> {
+async function build(env: SearchWorkerEnv, name: string, config: OpenableIndexConfig): Promise<OpenedIndex> {
   const opened = await buildKeyword(env, name, config);
   if (!config.hybrid) return opened;
   const hybrid = hybridIndex(env, opened.index, config.hybrid);
@@ -122,7 +168,7 @@ export function hybridIndex(env: SearchWorkerEnv, keyword: SearchIndex<Doc>, h: 
   });
 }
 
-async function buildKeyword(env: SearchWorkerEnv, name: string, config: IndexConfig): Promise<OpenedIndex> {
+async function buildKeyword(env: SearchWorkerEnv, name: string, config: OpenableIndexConfig): Promise<OpenedIndex> {
   if (config.backend === 'd1') {
     const table = config.table ?? name;
     const shardIndex = (b: string, t: string) => {
@@ -272,11 +318,112 @@ async function buildKeyword(env: SearchWorkerEnv, name: string, config: IndexCon
     };
   }
 
-  if (config.backend === 'segments') return openSegments(env, name, config);
+  if (config.backend === 'segments-v2') return openSegmentsV2(env, name, config);
+  if (config.backend === 'segments') {
+    const segOpts = config.segments as SegmentsV2WorkerTuning | undefined;
+    if (segOpts?.version === 2 || segOpts?.format === 2) return openSegmentsV2(env, name, config);
+    return openSegments(env, name, config);
+  }
   return openMemory(env, name, config);
 }
 
 const sharedPages = new Map<number, SharedPageCache>();
+const sharedPagesV2 = new Map<number, SharedPageCacheV2>();
+
+function openSegmentsV2(
+  env: SearchWorkerEnv,
+  name: string,
+  config: SegmentsIndexConfig | SegmentsV2IndexConfig,
+): OpenedIndex {
+  const o = (config.segments ?? {}) as SegmentsV2WorkerTuning;
+  const sharedBytes = o.sharedCache ?? 32 << 20;
+  const shared = sharedBytes === 0 ? undefined : (sharedPagesV2.get(sharedBytes) ?? new SharedPageCacheV2(sharedBytes));
+  if (shared) sharedPagesV2.set(shared.maxBytes, shared);
+  const cache =
+    o.cacheApi !== false && typeof caches !== 'undefined'
+      ? (caches as unknown as { default: CacheLikeV2 }).default
+      : undefined;
+  const index = new SegmentsV2Index<Doc>({
+    store: r2StoreV2(binding<R2LikeV2>(env, config.bucket, 'R2')),
+    name,
+    schema: config.schema,
+    prefix: config.prefix ?? name,
+    pages: {
+      pageSize: o.pageSize,
+      budget: o.budget,
+      maxGet: o.maxGet,
+      coalesceGap: o.coalesceGap,
+      shared,
+      cache,
+      namespace: `${config.bucket}/${config.prefix ?? name}`,
+    },
+    sharedCacheBytes: shared ? undefined : 0,
+    manifestTtlMs: o.manifestTtlMs,
+    countLimit: o.countLimit,
+    facetWindow: o.facetWindow,
+    maxPrefixExpansions: o.maxPrefixExpansions,
+    minPrefixLength: o.minPrefixLength,
+    inlineDocsMaxDocs: o.inlineDocsMaxDocs,
+    inlineTombstoneMaxBytes: o.inlineTombstoneMaxBytes,
+  });
+
+  const exportSlice = async (after: number, limit: number): Promise<{ docs: Doc[]; next: number | null }> => {
+    const m = await index.manifest(true);
+    if (m.segments.length === 0 || limit <= 0) return { docs: [], next: null };
+    const pages = index.createReader();
+    const segs = await loadSegmentsV2(m, index.prefix, pages, index.engineCache);
+    const totalLive = segs.reduce((a, s) => a + Math.max(0, s.n - s.entry.deleted), 0);
+    if (after >= totalLive) return { docs: [], next: null };
+
+    const batch: Array<{ o: number; d: number }> = [];
+    let seen = 0;
+    for (let si = 0; si < segs.length && batch.length < limit; si++) {
+      const seg = segs[si]!;
+      const live = Math.max(0, seg.n - seg.entry.deleted);
+      if (seen + live <= after) {
+        seen += live;
+        continue;
+      }
+      const deleted = seg.entry.deleted > 0 ? await loadTombstonesV2(index.store, index.prefix, seg.entry) : null;
+      for (let d = 0; d < seg.n && batch.length < limit; d++) {
+        if (deleted?.has(d)) continue;
+        if (seen >= after) batch.push({ o: si, d });
+        seen++;
+      }
+    }
+    if (batch.length === 0) return { docs: [], next: null };
+    const loaded = await loadDocsV2(segs, batch, pages);
+    const docs = batch.map((x) => loaded.get(`${x.o}:${x.d}`)).filter((d): d is Doc => d !== undefined);
+    const nextPos = after + batch.length;
+    return { docs, next: nextPos < totalLive ? nextPos : null };
+  };
+
+  return {
+    name,
+    config,
+    index,
+    shardCount: 1,
+    async stats() {
+      return (await index.stats()) as unknown as Record<string, unknown>;
+    },
+    async maintain() {
+      const compacted = await index.compact();
+      return { ...compacted, gc: await index.gc() };
+    },
+    async *exportPages() {
+      let from = 0;
+      for (;;) {
+        const page = await exportSlice(from, 1000);
+        if (page.docs.length) yield { shard: 0, docs: page.docs };
+        if (page.next === null) return;
+        from = page.next;
+      }
+    },
+    async exportPage(shard, after, limit) {
+      return shard === 0 ? exportSlice(after, limit) : { docs: [], next: null };
+    },
+  };
+}
 
 function openSegments(env: SearchWorkerEnv, name: string, config: SegmentsIndexConfig): OpenedIndex {
   const o = config.segments ?? {};

@@ -1,6 +1,6 @@
 {
   "name": "@edge-search/segments",
-  "version": "0.2.0",
+  "version": "0.4.0",
   "description": "edge-search backend for 100M+ documents: immutable index segments in R2, queried from Workers with ranged reads and bounded memory.",
   "license": "MIT",
   "type": "module",
@@ -17,7 +17,7 @@
   ],
   "repository": {
     "type": "git",
-    "url": "https://github.com/OWNER/edge-search.git",
+    "url": "https://github.com/newpo-team/edge-search.git",
     "directory": "packages/backend-segments"
   },
   "bin": {
@@ -27,6 +27,10 @@
     ".": {
       "types": "./src/index.ts",
       "default": "./src/index.ts"
+    },
+    "./v2": {
+      "types": "./src/v2/index.ts",
+      "default": "./src/v2/index.ts"
     },
     "./node": {
       "types": "./node/index.ts",
@@ -50,6 +54,10 @@
       ".": {
         "types": "./dist/src/index.d.ts",
         "default": "./dist/src/index.js"
+      },
+      "./v2": {
+        "types": "./dist/src/v2/index.d.ts",
+        "default": "./dist/src/v2/index.js"
       },
       "./node": {
         "types": "./dist/node/index.d.ts",

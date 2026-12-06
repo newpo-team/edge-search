@@ -1,6 +1,6 @@
 {
   "name": "@edge-search/memory",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "In-memory edge-search backend with versioned gzip snapshots in R2: BM25, typo tolerance, prefix search, filters, facets.",
   "license": "MIT",
   "type": "module",
@@ -17,7 +17,7 @@
   ],
   "repository": {
     "type": "git",
-    "url": "https://github.com/OWNER/edge-search.git",
+    "url": "https://github.com/newpo-team/edge-search.git",
     "directory": "packages/backend-memory"
   },
   "exports": {

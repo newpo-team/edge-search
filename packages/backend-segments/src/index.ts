@@ -35,3 +35,6 @@ export {
   type RowField,
   type SegmentMeta,
 } from './format.js';
+
+// Format v2: immutable 1-2 file R2/CDN segments, zero-alloc kernel, zero-worker CDN client, rollups, and blob packs.
+export * from './v2/index.js';

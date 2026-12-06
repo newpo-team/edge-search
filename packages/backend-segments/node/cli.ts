@@ -1,14 +1,16 @@
 #!/usr/bin/env node
 /**
- * es-segments — offline builds and maintenance of a segments index.
+ * es-segments — offline builds and maintenance of a segments index (Format v1 and Format v2).
  *
  *   es-segments build   --schema schema.json --name jobs --target <dir|https://…> --input docs.ndjson[.gz]|-
- *                       [--segment-docs 5000000] [--spill-dir /tmp/x] [--dedupe] [--no-attach --metas out.json]
+ *                       [--format v1|v2] [--segment-docs 5000000] [--spill-dir /tmp/x] [--dedupe]
+ *                       [--primary-sort field:dir,...] [--secondary-order field:dir,...] [--inline-docs]
+ *                       [--no-attach --metas out.json]
  *   es-segments attach  --schema … --name … --target … --metas a.json [b.json …] [--dedupe]
- *   es-segments compact --schema … --name … --target … [--merge-factor 10] [--max-docs N]
+ *   es-segments compact --schema … --name … --target … [--format v1|v2] [--all] [--merge-factor 4] [--max-docs N]
  *   es-segments merge   --schema … --name … --target … --all [--max-segment-docs 16000000]
- *   es-segments gc      --schema … --name … --target … [--keep 3] [--grace-ms 3600000]
- *   es-segments info    --schema … --name … --target …
+ *   es-segments gc      --schema … --name … --target … [--format v1|v2] [--keep 3] [--grace-ms 3600000]
+ *   es-segments info    --schema … --name … --target … [--format v1|v2]
  *
  * Targets: a local directory, or the URL of a Worker mounting `handleStoreRequest` (token from ES_STORE_TOKEN).
  *
@@ -16,15 +18,18 @@
  */
 import { createReadStream } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import { createInterface } from 'node:readline';
-import { createGunzip } from 'node:zlib';
-import { deflateRawSync } from 'node:zlib';
-import type { Doc, SearchSchema } from '@edge-search/core';
+import { pathToFileURL } from 'node:url';
+import { createGunzip, deflateRawSync } from 'node:zlib';
+import { resolveSchema, type Doc, type SearchSchema, type SortKey } from '@edge-search/core';
 import type { SegmentMeta } from '../src/format.js';
 import { mergeSegments } from '../src/merge.js';
 import { SegmentsIndex } from '../src/segments.js';
 import type { SegmentStore } from '../src/store.js';
-import { buildSegments } from './build.js';
+import { compactV2, gcV2, loadManifestV2, parseSortOrderKey } from '../src/v2/builder.js';
+import { createStoreStatsV2, fsStoreV2, resetStoreStatsV2, type SegmentStoreV2 } from '../src/v2/store.js';
+import { buildSegments, buildSegmentsV2 } from './build.js';
 import { fsStore } from './fs-store.js';
 import { httpStore } from './http-store.js';
 
@@ -45,6 +50,79 @@ export function targetStore(t: string): SegmentStore {
   return fsStore(t);
 }
 
+/** Adapts a v1 {@link SegmentStore} (such as {@link httpStore}) to {@link SegmentStoreV2}. */
+function adaptV1Store(inner: SegmentStore): SegmentStoreV2 {
+  const stats = createStoreStatsV2();
+  return {
+    stats,
+    resetStats: () => resetStoreStatsV2(stats),
+    async getRange(key, offset, length) {
+      const b = await inner.read(key, offset, length);
+      stats.classB++;
+      stats.originHits++;
+      stats.bytesRead += b.byteLength;
+      if (b.byteLength > stats.maxRead) stats.maxRead = b.byteLength;
+      stats.rtts++;
+      return b;
+    },
+    async getSmall(key, maxBytes = 16 << 20) {
+      const o = await inner.getSmall(key, maxBytes);
+      stats.classB++;
+      stats.originHits++;
+      stats.rtts++;
+      if (!o) return null;
+      stats.bytesRead += o.bytes.byteLength;
+      if (o.bytes.byteLength > stats.maxRead) stats.maxRead = o.bytes.byteLength;
+      return { bytes: o.bytes, etag: o.etag, size: o.bytes.byteLength };
+    },
+    async put(key, data) {
+      stats.classA++;
+      stats.bytesWritten += typeof data === 'string' ? Buffer.byteLength(data) : data.byteLength;
+      stats.rtts++;
+      await inner.put(key, data);
+    },
+    async putIf(key, data, etag) {
+      stats.classA++;
+      stats.rtts++;
+      const ok = await inner.putIf(key, data, etag);
+      if (ok) stats.bytesWritten += typeof data === 'string' ? Buffer.byteLength(data) : data.byteLength;
+      return ok;
+    },
+    async *list(prefix) {
+      stats.classA++;
+      stats.rtts++;
+      yield* inner.list(prefix);
+    },
+    async delete(keys) {
+      if (keys.length === 0) return;
+      stats.deletes++;
+      stats.rtts++;
+      await inner.delete(keys);
+    },
+    async writer(key) {
+      const w = await inner.writer(key);
+      return {
+        write: async (c) => {
+          stats.bytesWritten += c.byteLength;
+          await w.write(c);
+        },
+        close: async () => {
+          stats.classA++;
+          stats.rtts++;
+          return w.close();
+        },
+        abort: () => w.abort(),
+      };
+    },
+  };
+}
+
+/** Opens a Format v2 target store: local directory (`fsStoreV2`) or Worker HTTP store URL (`httpStore`). */
+export function targetStoreV2(t: string): SegmentStoreV2 {
+  if (/^https?:\/\//.test(t)) return adaptV1Store(httpStore({ url: t, token: process.env.ES_STORE_TOKEN }));
+  return fsStoreV2(t);
+}
+
 export async function* ndjson(path: string): AsyncGenerator<Doc> {
   let input: NodeJS.ReadableStream = path === '-' ? process.stdin : createReadStream(path);
   if (path.endsWith('.gz')) input = input.pipe(createGunzip());
@@ -60,6 +138,14 @@ export async function* ndjson(path: string): AsyncGenerator<Doc> {
   }
 }
 
+function parseBoolFlag(flags: Map<string, string[]>, key: string): boolean | undefined {
+  if (!flags.has(key)) return undefined;
+  const val = flags.get(key)?.[0];
+  if (val === undefined || val === '' || val === 'true' || val === '1') return true;
+  if (val === 'false' || val === '0') return false;
+  throw new Error(`--${key}: expected true or false, got ${val}`);
+}
+
 export async function main(argv: string[]): Promise<void> {
   const { cmd, flags } = args(argv);
   const one = (k: string, d?: string) => flags.get(k)?.[0] ?? d;
@@ -68,17 +154,140 @@ export async function main(argv: string[]): Promise<void> {
     if (!v) throw new Error(`--${k} is required`);
     return v;
   };
-  if (cmd === 'help' || cmd === '--help') {
-    console.log('usage: es-segments build|attach|compact|merge|gc|info --schema s.json --name n --target dir|url …');
+  if (cmd === 'help' || cmd === '--help' || cmd === '-h') {
+    console.log(
+      [
+        'usage: es-segments build|attach|compact|merge|gc|info --schema s.json --name n --target dir|url [options]',
+        '  --format v1|v2                  segment format version (default: v1)',
+        '  --prefix <prefix>               key prefix inside target store (default: --name)',
+        '  --input <path.ndjson[.gz]|->    NDJSON input file or stdin (for build)',
+        '  --segment-docs <N>              docs per segment batch',
+        '  --primary-sort <field:dir,...>  v2 primary sort order (or "none" for stamp DESC)',
+        '  --secondary-order <f:dir,...>   v2 precomputed secondary sort order (repeatable)',
+        '  --inline-docs [true|false]      v2 force inline/standalone .docs',
+        '  --all                           merge/compact all segments into one base segment',
+        '  --grace-ms <ms>                 minimum object age before gc deletion',
+      ].join('\n'),
+    );
     return;
   }
+
+  const format = (one('format', 'v1') ?? 'v1').toLowerCase();
+  const isV2 = format === 'v2' || format === '2';
+  if (!isV2 && format !== 'v1' && format !== '1') {
+    throw new Error(`--format must be v1 or v2 (got ${format})`);
+  }
+
   const schema = JSON.parse(await readFile(need('schema'), 'utf8')) as SearchSchema;
   const name = need('name');
-  const store = targetStore(need('target'));
+  const target = need('target');
   const prefix = one('prefix', name)!;
-  const ix = new SegmentsIndex({ store, name, schema, prefix, manifestTtlMs: 0, compress: (d) => deflateRawSync(d) });
   const t0 = Date.now();
   const log = (...a: unknown[]) => console.error(`[${((Date.now() - t0) / 1000).toFixed(1)}s]`, ...a);
+
+  if (isV2) {
+    const resolved = resolveSchema(schema);
+    const store = targetStoreV2(target);
+
+    if (cmd === 'build') {
+      const primaryRaw = one('primary-sort');
+      const primarySort: SortKey[] | undefined =
+        primaryRaw === undefined ? undefined : primaryRaw === 'none' ? [] : parseSortOrderKey(primaryRaw);
+      const secFlags = flags.get('secondary-order') ?? [];
+      const secondaryOrders: SortKey[][] | undefined =
+        secFlags.length > 0 ? secFlags.map((s) => parseSortOrderKey(s)) : undefined;
+      const inlineDocs = parseBoolFlag(flags, 'inline-docs');
+      const segmentDocs = one('segment-docs') ? Number(one('segment-docs')) : undefined;
+
+      const m = await buildSegmentsV2(ndjson(need('input')), {
+        schema,
+        store,
+        name,
+        prefix,
+        segmentDocs,
+        primarySort,
+        secondaryOrders,
+        inlineDocs,
+        onProgress: (d, s) => log(`[v2] ${d} documents, batch ${s}`),
+      });
+      const bytes = m.segments.reduce((a, s) => a + s.esegSize + s.docsSize, 0);
+      log(`[v2] built: generation ${m.generation}, ${m.docs} live docs in ${m.segments.length} segments (${bytes} B)`);
+      return;
+    }
+
+    if (cmd === 'compact') {
+      const res = await compactV2({
+        schema: resolved,
+        store,
+        prefix,
+        name,
+        forceAll: flags.has('all'),
+        inlineDocs: parseBoolFlag(flags, 'inline-docs'),
+        compress: (d) => deflateRawSync(d),
+        policy: {
+          mergeFactor: Number(one('merge-factor', '4')),
+          maxSegmentDocs: Number(one('max-segment-docs', '16000000')),
+        },
+      });
+      log(
+        JSON.stringify({
+          compacted: res.compacted,
+          generation: res.manifest.generation,
+          docs: res.manifest.docs,
+          segments: res.manifest.segments.length,
+          removed: res.removedSegmentIds,
+        }),
+      );
+      return;
+    }
+
+    if (cmd === 'gc') {
+      const res = await gcV2({
+        store,
+        prefix,
+        name,
+        fingerprint: resolved.fingerprint,
+        minAgeMs: Number(one('grace-ms', '0')),
+      });
+      log(JSON.stringify(res));
+      return;
+    }
+
+    if (cmd === 'info') {
+      const { manifest: m } = await loadManifestV2(store, prefix, name, resolved.fingerprint);
+      console.log(
+        JSON.stringify(
+          {
+            format: m.format,
+            generation: m.generation,
+            docs: m.docs,
+            segments: m.segments.map((s) => ({
+              id: s.id,
+              docs: s.docs,
+              deleted: s.deleted,
+              inlineDocs: s.inlineDocs,
+              esegSize: s.esegSize,
+              docsSize: s.docsSize,
+              bytes: s.esegSize + s.docsSize,
+              hotHeaderLen: s.hotHeaderLen,
+              primarySort: s.primarySort,
+              secondaryOrders: s.secondaryOrders,
+              stamps: [s.stampMin, s.stampMax],
+            })),
+          },
+          null,
+          2,
+        ),
+      );
+      return;
+    }
+
+    throw new Error(`command ${cmd} is not supported for --format v2 (use build|compact|gc|info)`);
+  }
+
+  // Format v1 (default, 100% backwards-compatible)
+  const store = targetStore(target);
+  const ix = new SegmentsIndex({ store, name, schema, prefix, manifestTtlMs: 0, compress: (d) => deflateRawSync(d) });
 
   if (cmd === 'build') {
     const metas = await buildSegments(ndjson(need('input')), {
@@ -168,7 +377,9 @@ export async function main(argv: string[]): Promise<void> {
   throw new Error(`unknown command ${cmd}`);
 }
 
-const isMain = import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith('/es-segments');
+const argv1 = process.argv[1];
+const isMain =
+  Boolean(argv1) && (import.meta.url === pathToFileURL(resolve(argv1!)).href || argv1!.endsWith('/es-segments'));
 if (isMain)
   main(process.argv.slice(2)).catch((e: unknown) => {
     console.error(e instanceof Error ? e.message : e);
