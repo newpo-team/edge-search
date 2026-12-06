@@ -121,7 +121,7 @@ describe('v2 inflateRawSync (RFC 1951)', () => {
         pos = nl < 0 ? rawText.length : nl + 1;
       }
     } else {
-      // Fallback when real data isn't extracted (e.g. CI without /home/ubuntu/dev/visajobs)
+      // Fallback when real data isn't extracted (e.g. CI without local benchmark data)
       for (let i = 0; i < 3200; i++) {
         docs.push({
           id: String(i + 1),
